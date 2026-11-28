@@ -26,3 +26,8 @@ mono_crash.*.json
 android/
 
 addons/godotsteam
+
+# Agent MCP Python environment & generated outputs
+agent_mcp/.venv/
+agent_mcp/__pycache__/
+agent_mcp/output/

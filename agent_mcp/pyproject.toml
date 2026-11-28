@@ -1,0 +1,12 @@
+[project]
+name = "pixelorama-agent-mcp"
+version = "0.1.0"
+description = "MCP server and Vision Feedback Loop client for AI-controlled Pixelorama"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=1.6.0",
+    "websockets>=14.0",
+]
+
+[project.scripts]
+pixelorama-mcp = "server:main"
