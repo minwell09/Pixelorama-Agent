@@ -2,7 +2,7 @@
     <h1 align = "center">Pixelorama - pixelate your dreams!</h1>
 </p>
 
-> **AI Agent Bridge & MCP Edition:** This fork includes `src/Autoload/AgentBridge.gd` (a JSON-RPC 2.0 WebSocket server on `ws://127.0.0.1:8765` with UndoRedo-safe drawing/animation primitives and a gridded Vision Feedback Loop) plus a Python MCP server in `agent_mcp/`. See **[agent_mcp/README.md](agent_mcp/README.md)** for full setup, GUI/headless launch instructions, MCP client config, and API reference.
+> **AI Agent Bridge & MCP Edition:** This fork includes `src/Autoload/AgentBridge.gd` (a JSON-RPC 2.0 WebSocket server on `ws://127.0.0.1:18765` with UndoRedo-safe drawing/animation primitives and a gridded Vision Feedback Loop) plus a Python MCP server in `agent_mcp/`. See **[agent_mcp/README.md](agent_mcp/README.md)** for full setup, GUI/headless launch instructions, MCP client config, and API reference.
 
 <p align="center">
     Unleash your creativity with Pixelorama, a powerful and accessible open-source pixel art multitool. Whether you want to create sprites, tiles, animations, or just express yourself in the language of pixel art, this software will realize your pixel-perfect dreams with a vast toolbox of features.

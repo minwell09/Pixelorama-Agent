@@ -1,7 +1,7 @@
 extends Node
 
 ## AgentBridge Autoload for Pixelorama
-## Exposes a JSON-RPC 2.0 WebSocket server (default ws://127.0.0.1:8765)
+## Exposes a JSON-RPC 2.0 WebSocket server (default ws://127.0.0.1:18765)
 ## enabling AI Agents / MCP servers to control Pixelorama safely with UndoRedo,
 ## drawing & animation primitives, vision feedback previews, and sprite sheet export.
 
@@ -9,7 +9,7 @@ signal rpc_logged(direction: String, summary: String)
 signal peer_count_changed(count: int)
 
 const DEFAULT_HOST := "127.0.0.1"
-const DEFAULT_PORT := 8765
+const DEFAULT_PORT := 18765
 const TERMINAL_PANEL_SCRIPT := preload("res://src/UI/AgentTerminal/AgentTerminalPanel.gd")
 
 # 3x5 bitmap font glyphs for coordinate labels (0-9)

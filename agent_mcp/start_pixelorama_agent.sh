@@ -13,13 +13,20 @@ if [[ -z "${GODOT_BIN:-}" ]]; then
   elif [[ -x "$HOME/.local/bin/godot" ]]; then
     GODOT_BIN="$HOME/.local/bin/godot"
   else
-    echo "Error: Godot 4.7+ binary not found. Set GODOT_BIN=/path/to/godot or add godot to PATH." >&2
+    echo "Error: Godot 4.7.1+ binary not found. Set GODOT_BIN=/path/to/godot or add godot to PATH." >&2
     exit 1
   fi
 fi
 
 export PIXELORAMA_AGENT_HOST="${PIXELORAMA_AGENT_HOST:-127.0.0.1}"
-export PIXELORAMA_AGENT_PORT="${PIXELORAMA_AGENT_PORT:-8765}"
+export PIXELORAMA_AGENT_PORT="${PIXELORAMA_AGENT_PORT:-18765}"
+export PIXELORAMA_WS_URL="${PIXELORAMA_WS_URL:-ws://${PIXELORAMA_AGENT_HOST}:${PIXELORAMA_AGENT_PORT}}"
+
+if [[ ! -d "$PROJECT_DIR/.godot" ]]; then
+  echo "[Pixelorama-Agent] First run detected, importing project resources..."
+  "$GODOT_BIN" --headless --path "$PROJECT_DIR" --import || \
+    "$GODOT_BIN" --headless --path "$PROJECT_DIR" --editor --quit
+fi
 
 if [[ "$MODE" == "headless" ]]; then
   exec "$GODOT_BIN" --headless --path "$PROJECT_DIR"

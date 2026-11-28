@@ -1,3 +1,7 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
 [project]
 name = "pixelorama-agent-mcp"
 version = "0.1.0"
@@ -10,3 +14,7 @@ dependencies = [
 
 [project.scripts]
 pixelorama-mcp = "server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = []
+only-include = ["server.py", "bridge_client.py", "prompts.py", "demo_knight.py"]

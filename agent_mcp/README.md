@@ -9,7 +9,7 @@ Control **Pixelorama** programmatically from any LLM / VLM agent using **JSON-RP
         │  MCP (stdio)
         ▼
 [Python MCP Server (agent_mcp/server.py)]
-        │  JSON-RPC 2.0 over WebSocket (ws://127.0.0.1:8765)
+        │  JSON-RPC 2.0 over WebSocket (ws://127.0.0.1:18765)
         ▼
 [AgentBridge.gd (Godot Autoload inside Pixelorama)]
         │  UndoRedo-safe Core API
@@ -22,7 +22,8 @@ Control **Pixelorama** programmatically from any LLM / VLM agent using **JSON-RP
 
 ## Prerequisites
 
-1. **Godot Engine 4.7.1+** (Standard / GDScript edition)
+1. **Godot Engine 4.7.1+** (Standard / GDScript edition — **strictly required**)
+   - Pixelorama relies on `FoldableContainer` (introduced in Godot 4.5+) and Godot 4.7 project features; older Godot versions (e.g., 4.3/4.4) will fail with parse errors.
    - Download from [Godot Engine Releases](https://github.com/godotengine/godot-builds/releases/tag/4.7.1-stable) and ensure `godot` is in your `PATH` (or set `GODOT_BIN`).
 2. **Python 3.10+** and **[uv](https://docs.astral.sh/uv/)** (recommended) or `pip`.
 
@@ -62,7 +63,7 @@ Then start Pixelorama with the `AgentBridge` WebSocket server enabled:
 
 When ready, Pixelorama prints:
 ```text
-[AgentBridge] Listening on ws://127.0.0.1:8765
+[AgentBridge] Listening on ws://127.0.0.1:18765
 ```
 
 ### Built-in Terminal Window (`Agent Terminal`)
@@ -112,7 +113,7 @@ Add the following entry to your MCP client configuration (replace `/ABSOLUTE/PAT
         "server.py"
       ],
       "env": {
-        "PIXELORAMA_WS_URL": "ws://127.0.0.1:8765"
+        "PIXELORAMA_WS_URL": "ws://127.0.0.1:18765"
       }
     }
   }
@@ -165,7 +166,7 @@ Start Pixelorama first (GUI or headless), then prompt your AI assistant, for exa
 | Variable | Default | Where | Description |
 |---|---|---|---|
 | `PIXELORAMA_AGENT_HOST` | `127.0.0.1` | Pixelorama | WebSocket bind address |
-| `PIXELORAMA_AGENT_PORT` | `8765` | Pixelorama | WebSocket listen port |
+| `PIXELORAMA_AGENT_PORT` | `18765` | Pixelorama | WebSocket listen port |
 | `PIXELORAMA_AGENT_DISABLE` | `0` | Pixelorama | Set to `1` to disable `AgentBridge` on startup |
-| `PIXELORAMA_WS_URL` | `ws://127.0.0.1:8765` | Python MCP | WebSocket URL used by `server.py` and `demo_knight.py` |
+| `PIXELORAMA_WS_URL` | `ws://127.0.0.1:18765` | Python MCP | WebSocket URL used by `server.py` and `demo_knight.py` |
 | `GODOT_BIN` | auto-detected | Launcher script | Custom path to Godot 4.7+ binary |

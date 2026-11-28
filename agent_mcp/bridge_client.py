@@ -10,7 +10,7 @@ from typing import Any
 import websockets
 
 
-DEFAULT_WS_URL = os.environ.get("PIXELORAMA_WS_URL", "ws://127.0.0.1:8765")
+DEFAULT_WS_URL = os.environ.get("PIXELORAMA_WS_URL", "ws://127.0.0.1:18765")
 
 
 class PixeloramaBridgeError(RuntimeError):
