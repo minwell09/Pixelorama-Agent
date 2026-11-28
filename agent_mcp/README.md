@@ -65,6 +65,15 @@ When ready, Pixelorama prints:
 [AgentBridge] Listening on ws://127.0.0.1:8765
 ```
 
+### Built-in Terminal Window (`Agent Terminal`)
+
+In GUI mode, Pixelorama automatically mounts an **Agent Terminal** dockable panel (accessible via the dock tabs or **Window → Panels → Agent Terminal**, with a **Pop Out** button to detach it into a separate floating window):
+
+- **OS Shell:** Run any Linux/macOS (`bash`) or Windows (`cmd.exe`) command directly inside Pixelorama (with persistent `cd`, async background execution, and Up/Down command history).
+- **Live RPC Stream:** Watch incoming/outgoing WebSocket JSON-RPC calls from external AI agents in real time.
+- **Direct Slash Commands:** Type `/help`, `/ping`, `/info`, `/new <name> <w> <h>`, `/rect <x> <y> <w> <h> <#hex>`, `/shade`, `/outline`, `/undo`, `/redo`, or `/rpc <method> <json>` directly inside the terminal.
+- **One-Click Demo:** Click **Knight Demo** in the toolbar to run `agent_mcp/demo_knight.py` immediately.
+
 ### 3. Install Python MCP Server Dependencies
 
 ```bash

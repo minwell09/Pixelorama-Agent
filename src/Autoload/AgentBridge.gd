@@ -5,8 +5,12 @@ extends Node
 ## enabling AI Agents / MCP servers to control Pixelorama safely with UndoRedo,
 ## drawing & animation primitives, vision feedback previews, and sprite sheet export.
 
+signal rpc_logged(direction: String, summary: String)
+signal peer_count_changed(count: int)
+
 const DEFAULT_HOST := "127.0.0.1"
 const DEFAULT_PORT := 8765
+const TERMINAL_PANEL_SCRIPT := preload("res://src/UI/AgentTerminal/AgentTerminalPanel.gd")
 
 # 3x5 bitmap font glyphs for coordinate labels (0-9)
 const FONT_3X5 := {
@@ -49,6 +53,38 @@ func _ready() -> void:
 	else:
 		push_error("[AgentBridge] Failed to listen on %s:%d (err=%d)" % [_host, _port, err])
 
+	if DisplayServer.get_name() != "headless":
+		Global.pixelorama_opened.connect(_mount_terminal_panel, CONNECT_ONE_SHOT)
+
+
+func _mount_terminal_panel() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	if not is_instance_valid(Global.control):
+		return
+	var panel: Control = TERMINAL_PANEL_SCRIPT.new()
+	ExtensionsApi.panel.add_node_as_tab(panel)
+
+
+func is_listening() -> bool:
+	return _listening
+
+
+func get_host() -> String:
+	return _host
+
+
+func get_port() -> int:
+	return _port
+
+
+func get_peer_count() -> int:
+	return _peers.size()
+
+
+func execute_local_rpc(method: String, params: Dictionary) -> Dictionary:
+	return _dispatch(method, params)
+
 
 func _exit_tree() -> void:
 	for peer in _peers:
@@ -72,6 +108,7 @@ func _process(_delta: float) -> void:
 			var err := ws.accept_stream(conn)
 			if err == OK:
 				_peers.append(ws)
+				peer_count_changed.emit(_peers.size())
 			else:
 				push_error("[AgentBridge] WebSocket accept_stream failed: %d" % err)
 
@@ -86,6 +123,7 @@ func _process(_delta: float) -> void:
 				_handle_message(peer, raw)
 		elif state == WebSocketPeer.STATE_CLOSED:
 			_peers.remove_at(i)
+			peer_count_changed.emit(_peers.size())
 		i -= 1
 
 
@@ -106,10 +144,17 @@ func _handle_message(peer: WebSocketPeer, raw_text: String) -> void:
 		_send_error(peer, req_id, -32600, "Invalid Request: missing method")
 		return
 
+	rpc_logged.emit("IN", "%s(%s)" % [method, JSON.stringify(params)])
 	var response := _dispatch(method, params)
 	if response.has("_error"):
-		_send_error(peer, req_id, int(response.get("_code", -32000)), str(response["_error"]))
+		var err_msg := str(response["_error"])
+		rpc_logged.emit("ERR", "%s -> %s" % [method, err_msg])
+		_send_error(peer, req_id, int(response.get("_code", -32000)), err_msg)
 	else:
+		var log_res := response.duplicate()
+		if log_res.has("image_base64"):
+			log_res["image_base64"] = "<%d chars>" % str(log_res["image_base64"]).length()
+		rpc_logged.emit("OUT", "%s -> %s" % [method, JSON.stringify(log_res)])
 		_send_result(peer, req_id, response)
 
 
