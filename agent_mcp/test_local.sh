@@ -40,17 +40,58 @@ if [[ "$READY" -ne 1 ]]; then
   exit 1
 fi
 
-echo "==> [3/5] Running Knight 32x32 4-frame E2E demo..."
+echo "==> [3/5] Running Knight 32x32 4-frame E2E demo + batch/ASCII/scale=4 tests..."
 uv run python demo_knight.py
+uv run python -c "
+import asyncio
+from bridge_client import PixeloramaBridgeClient
+
+async def verify_perf_tools():
+    c = PixeloramaBridgeClient()
+    await c.call('create_project', {'name': 'batch_ascii_test', 'width': 16, 'height': 16})
+    res_batch = await c.call('execute_batch', {
+        'action_name': 'Heart Batch',
+        'operations': [
+            {
+                'method': 'draw_ascii_art',
+                'params': {
+                    'x_offset': 4,
+                    'y_offset': 4,
+                    'palette': {'R': '#E03C4BFF', 'H': '#FF9AA2FF'},
+                    'rows': [
+                        '.RR..RR.',
+                        'RHRRRHRR',
+                        'RRRRRRRR',
+                        '.RRRRRR.',
+                        '..RRRR..',
+                        '...RR...',
+                    ],
+                },
+            },
+            {'method': 'auto_shading', 'params': {'light_dir': 'top_left'}},
+            {'method': 'auto_outline', 'params': {'color': '#141013FF'}},
+        ],
+    })
+    assert res_batch.get('ok') and res_batch.get('single_undo') is True and res_batch.get('count') == 3, res_batch
+    prev = await c.call('render_canvas_preview', {})
+    assert prev.get('scale') == 4, f'Expected default scale=4, got {prev.get(\"scale\")}'
+    u = await c.call('undo')
+    assert u.get('ok'), 'Single-step batch undo failed'
+    print(f'    OK: execute_batch (single_undo=True, 3 ops), draw_ascii_art, default preview scale={prev[\"scale\"]}')
+
+asyncio.run(verify_perf_tools())
+"
 
 echo "==> [4/5] Verifying MCP server tools & prompts..."
 uv run python -c "
 import asyncio, server
 tools = asyncio.run(server.mcp.list_tools())
 prompts = asyncio.run(server.mcp.list_prompts())
-assert len(tools) >= 25, f'Expected >=25 tools, got {len(tools)}'
+names = [t.name for t in tools]
+assert len(tools) >= 27, f'Expected >=27 tools, got {len(tools)}'
+assert 'execute_batch' in names and 'draw_ascii_art' in names
 assert len(prompts) >= 1, f'Expected >=1 prompt, got {len(prompts)}'
-print(f'    OK: {len(tools)} MCP tools, {len(prompts)} prompt(s)')
+print(f'    OK: {len(tools)} MCP tools (incl. execute_batch, draw_ascii_art), {len(prompts)} prompt(s)')
 "
 
 echo "==> [5/5] Checking generated outputs..."

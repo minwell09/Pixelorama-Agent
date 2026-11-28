@@ -21,11 +21,12 @@ fi
 export PIXELORAMA_AGENT_HOST="${PIXELORAMA_AGENT_HOST:-127.0.0.1}"
 export PIXELORAMA_AGENT_PORT="${PIXELORAMA_AGENT_PORT:-18765}"
 export PIXELORAMA_WS_URL="${PIXELORAMA_WS_URL:-ws://${PIXELORAMA_AGENT_HOST}:${PIXELORAMA_AGENT_PORT}}"
+export PIXELORAMA_AGENT_SKIP_RESTORE="${PIXELORAMA_AGENT_SKIP_RESTORE:-1}"
 
 if [[ ! -d "$PROJECT_DIR/.godot" ]]; then
   echo "[Pixelorama-Agent] First run detected, importing project resources..."
-  "$GODOT_BIN" --headless --path "$PROJECT_DIR" --import || \
-    "$GODOT_BIN" --headless --path "$PROJECT_DIR" --editor --quit
+  "$GODOT_BIN" --headless --path "$PROJECT_DIR" --editor --quit || \
+    "$GODOT_BIN" --headless --path "$PROJECT_DIR" --import
 fi
 
 if [[ "$MODE" == "headless" ]]; then

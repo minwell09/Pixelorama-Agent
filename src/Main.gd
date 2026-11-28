@@ -261,8 +261,9 @@ func _ready() -> void:
 	if not DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE_EXTRA):
 		save_sprite_dialog.option_count = 0
 
-	# Detect if Pixelorama crashed last time.
-	if Global.session_crashed_last_time() and OpenSave.had_backups_on_startup:
+	# Detect if Pixelorama crashed last time (skipped by default in Agent mode to avoid blocking UI).
+	var skip_restore := OS.get_environment("PIXELORAMA_AGENT_SKIP_RESTORE") != "0"
+	if not skip_restore and Global.session_crashed_last_time() and OpenSave.had_backups_on_startup:
 		restore_session_confirmation_dialog.popup_centered_clamped()
 	await get_tree().process_frame
 	if Global.open_last_project:

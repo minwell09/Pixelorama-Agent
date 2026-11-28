@@ -8,13 +8,13 @@ Follow this iterative Vision Feedback Loop for every sprite request:
    - Call `create_project(name, width, height, fps)` with an appropriate canvas size (e.g., 32x32).
    - Organize work into semantic layers with `add_layer` (e.g., `body`, `armor`, `weapon`, `effects`).
    - Pick a cohesive 4-6 color palette (base, shadow, highlight, accent, dark outline).
-2. **Block Out Silhouette (Frame 0)**
-   - Use `draw_rect`, `draw_ellipse`, `draw_line`, and `draw_pixels` to build a readable silhouette.
-   - Use `flood_fill` for enclosed regions.
+2. **Block Out Silhouette (Frame 0) — Fast & Token-Efficient**
+   - Prefer `draw_ascii_art(palette, rows, x_offset, y_offset)` for complex pixel shapes to save tokens and keep exact proportions.
+   - Group multiple drawing primitives (`draw_rect`, `draw_line`, `draw_ellipse`, `draw_ascii_art`, `auto_shading`, `auto_outline`) into a single `execute_batch(operations, frame, layer)` call to minimize MCP latency and record one clean UndoRedo step.
 3. **Vision Feedback Loop**
-   - Call `render_canvas_preview(frame=0, scale=8, show_grid=True, show_coords=True, grid_step=4)`.
+   - Call `render_canvas_preview(frame=0, scale=4, show_grid=True, show_coords=True, grid_step=4)` during fast iterative checks (use `scale=8` only for the final polish inspection).
    - Inspect the returned upscaled PNG with coordinate axes `(x, y)` to catch asymmetry, stray pixels, or proportion flaws.
-   - Fix issues with `draw_pixels` (use `#00000000` to erase) or `undo`, then inspect again.
+   - Fix issues with `draw_pixels` (use `#00000000` to erase), `execute_batch`, or `undo`, then inspect again.
 4. **Polish (Shading & Outline)**
    - Apply `auto_shading(light_dir="top_left", hue_shift=True)` for pixel-art hue-shifted highlights and shadows.
    - Apply `auto_outline(color="#141013FF", thickness=1)` for a crisp silhouette.

@@ -122,7 +122,7 @@ Add the following entry to your MCP client configuration (replace `/ABSOLUTE/PAT
 Start Pixelorama first (GUI or headless), then prompt your AI assistant, for example:
 > *"Use Pixelorama to create a 32x32 knight character with a 4-frame breathing idle animation. Inspect your work with `render_canvas_preview` after blocking out the silhouette, fix any flaws, apply shading and outline, and export a sprite sheet."*
 
-## Available MCP Tools (25 Tools + 1 Prompt)
+## Available MCP Tools (27 Tools + 1 Prompt)
 
 ### Phase 1 — Bridge & Project Lifecycle
 | Tool | Description |
@@ -136,6 +136,8 @@ Start Pixelorama first (GUI or headless), then prompt your AI assistant, for exa
 | Tool | Description |
 |---|---|
 | `draw_pixels` | Batch-draw pixels (`[{"x": 10, "y": 5, "color": "#FF0000FF"}]` or `[[10, 5, "#FF0000FF"]]`) |
+| `draw_ascii_art` | Draw a sprite from an ASCII character matrix (`palette` + `rows`) — token-efficient & alignment-safe |
+| `execute_batch` | Run multiple drawing/editing operations in one round-trip, coalesced into a single `UndoRedo` step |
 | `draw_rect` | Draw filled or outlined rectangle |
 | `draw_line` | Draw pixel-perfect Bresenham line |
 | `draw_ellipse` | Draw filled or outlined ellipse |
@@ -152,7 +154,7 @@ Start Pixelorama first (GUI or headless), then prompt your AI assistant, for exa
 ### Phase 3 — Vision Feedback & Export
 | Tool | Description |
 |---|---|
-| `render_canvas_preview` | Return an upscaled PNG (default `scale=8`) with checkerboard, pixel grid, and `(x, y)` coordinate labels for VLM inspection |
+| `render_canvas_preview` | Return an upscaled PNG (default `scale=4` for fast VLM loops; use `scale=8` for final polish) with checkerboard, pixel grid, and `(x, y)` coordinate labels |
 | `export_frame_png` | Export a single blended frame as PNG |
 | `export_spritesheet` | Export all frames as a horizontal, vertical, or grid sprite sheet PNG |
 | `save_pxo` | Save the active project as a native `.pxo` file |

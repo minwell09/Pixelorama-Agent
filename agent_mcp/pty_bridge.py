@@ -310,12 +310,21 @@ async def serve(host: str, port: int, cwd: str, cols: int, rows: int) -> None:
                     session.resize(int(msg.get("cols", session.cols)), int(msg.get("rows", session.rows)))
                 elif mtype == "restart":
                     session.start(loop)
+        except websockets.exceptions.ConnectionClosed:
+            pass
         finally:
             clients.discard(ws)
 
     broadcaster = asyncio.create_task(broadcast_loop())
     try:
-        async with websockets.serve(handler, host, port, max_size=8 * 1024 * 1024):
+        async with websockets.serve(
+            handler,
+            host,
+            port,
+            max_size=8 * 1024 * 1024,
+            ping_interval=None,
+            ping_timeout=None,
+        ):
             print(f"[PtyBridge] Listening on ws://{host}:{port} (shell={session.shell_name})", flush=True)
             await asyncio.Future()
     finally:

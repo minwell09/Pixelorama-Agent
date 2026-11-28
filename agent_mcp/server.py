@@ -95,6 +95,70 @@ async def draw_pixels(
 
 
 @mcp.tool()
+async def draw_ascii_art(
+    palette: dict[str, str],
+    rows: list[str],
+    x_offset: int = 0,
+    y_offset: int = 0,
+    transparent_char: str = ".",
+    frame: int | None = None,
+    layer: int | None = None,
+) -> dict[str, Any]:
+    """Draw a pixel-art sprite from an ASCII character matrix (token-efficient & UndoRedo-safe).
+
+    Example:
+        palette={"#": "#141013FF", "R": "#D93B48FF", "W": "#FFFFFFFF"}
+        rows=[
+            "..###..",
+            ".#RRR#.",
+            ".#RWR#.",
+            "..###..",
+        ]
+    Characters equal to `transparent_char` (default '.') or space ' ' are skipped unless present in `palette`.
+    """
+    params: dict[str, Any] = {
+        "palette": palette,
+        "rows": rows,
+        "x_offset": x_offset,
+        "y_offset": y_offset,
+        "transparent_char": transparent_char,
+    }
+    if frame is not None:
+        params["frame"] = frame
+    if layer is not None:
+        params["layer"] = layer
+    return await bridge.call("draw_ascii_art", params)
+
+
+@mcp.tool()
+async def execute_batch(
+    operations: list[dict[str, Any]],
+    frame: int | None = None,
+    layer: int | None = None,
+    action_name: str = "Agent Batch",
+) -> dict[str, Any]:
+    """Execute multiple drawing/editing operations in a single round-trip.
+
+    When all operations are drawing ops on the same cel (`draw_pixels`, `draw_ascii_art`,
+    `draw_rect`, `draw_line`, `draw_ellipse`, `flood_fill`, `clear_cel`, `shift_cel`,
+    `auto_outline`, `auto_shading`), they are coalesced into ONE single UndoRedo action.
+
+    Example `operations`:
+        [
+            {"method": "draw_rect", "params": {"x": 8, "y": 8, "width": 16, "height": 16, "color": "#4E89AEFF"}},
+            {"method": "auto_shading", "params": {"light_dir": "top_left"}},
+            {"method": "auto_outline", "params": {"color": "#141013FF"}},
+        ]
+    """
+    params: dict[str, Any] = {"operations": operations, "action_name": action_name}
+    if frame is not None:
+        params["frame"] = frame
+    if layer is not None:
+        params["layer"] = layer
+    return await bridge.call("execute_batch", params)
+
+
+@mcp.tool()
 async def draw_rect(
     x: int,
     y: int,
@@ -342,14 +406,17 @@ async def add_animation_tag(
 @mcp.tool()
 async def render_canvas_preview(
     frame: int | None = None,
-    scale: int = 8,
+    scale: int = 4,
     show_grid: bool = True,
     show_coords: bool = True,
     grid_step: int = 4,
     checkerboard: bool = True,
     output_path: str = "",
 ) -> Image:
-    """Render an upscaled PNG preview with pixel grid and (x, y) coordinate labels for Vision Feedback."""
+    """Render an upscaled PNG preview with pixel grid and (x, y) coordinate labels for Vision Feedback.
+
+    Defaults to `scale=4` for fast VLM iteration; pass `scale=8` for final high-detail inspection.
+    """
     params: dict[str, Any] = {
         "scale": scale,
         "show_grid": show_grid,

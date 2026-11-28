@@ -200,6 +200,8 @@ func _dispatch(method: String, params: Dictionary) -> Dictionary:
 		# Phase 2: Drawing & Animation primitives
 		"draw_pixels":
 			return _cmd_draw_pixels(params)
+		"draw_ascii_art":
+			return _cmd_draw_ascii_art(params)
 		"draw_rect":
 			return _cmd_draw_rect(params)
 		"draw_line":
@@ -216,6 +218,8 @@ func _dispatch(method: String, params: Dictionary) -> Dictionary:
 			return _cmd_auto_outline(params)
 		"auto_shading":
 			return _cmd_auto_shading(params)
+		"execute_batch":
+			return _cmd_execute_batch(params)
 		"add_layer":
 			return _cmd_add_layer(params)
 		"set_layer_visibility":
@@ -789,6 +793,384 @@ func _cmd_auto_shading(params: Dictionary) -> Dictionary:
 	)
 
 
+func _apply_ascii_art_to_image(img: Image, size: Vector2i, params: Dictionary) -> Dictionary:
+	var palette_raw: Variant = params.get("palette", {})
+	var rows_raw: Variant = params.get("rows", [])
+	if typeof(palette_raw) != TYPE_DICTIONARY:
+		return _err("Parameter 'palette' must be a Dictionary")
+	if typeof(rows_raw) != TYPE_ARRAY:
+		return _err("Parameter 'rows' must be an Array of Strings")
+
+	var x_offset := int(params.get("x_offset", 0))
+	var y_offset := int(params.get("y_offset", 0))
+	var transparent_char := str(params.get("transparent_char", "."))
+
+	var color_map := {}
+	var palette_dict: Dictionary = palette_raw
+	for key in palette_dict.keys():
+		color_map[str(key)] = _parse_color(palette_dict[key], Color.TRANSPARENT)
+
+	var drawn := 0
+	var rows_arr: Array = rows_raw
+	for r_idx in rows_arr.size():
+		var row_str := str(rows_arr[r_idx])
+		var py := y_offset + r_idx
+		if py < 0 or py >= size.y:
+			continue
+		for c_idx in row_str.length():
+			var px := x_offset + c_idx
+			if px < 0 or px >= size.x:
+				continue
+			var ch := row_str[c_idx]
+			if color_map.has(ch):
+				img.set_pixel(px, py, color_map[ch])
+				drawn += 1
+			elif ch == transparent_char or ch == " ":
+				continue
+	return {"drawn_count": drawn, "rows": rows_arr.size()}
+
+
+func _cmd_draw_ascii_art(params: Dictionary) -> Dictionary:
+	var ctx := _resolve_cel(params)
+	if ctx.has("_error"):
+		return ctx
+	return _edit_cel_with_undo(ctx, "Agent Draw ASCII Art", func(img: Image, size: Vector2i) -> Dictionary:
+		return _apply_ascii_art_to_image(img, size, params)
+	)
+
+
+const _BATCH_DRAW_METHODS := [
+	"draw_pixels",
+	"draw_ascii_art",
+	"draw_rect",
+	"draw_line",
+	"draw_ellipse",
+	"flood_fill",
+	"clear_cel",
+	"shift_cel",
+	"auto_outline",
+	"auto_shading",
+]
+
+
+func _apply_draw_op_on_image(method: String, p: Dictionary, img: Image, size: Vector2i) -> Dictionary:
+	match method:
+		"draw_pixels":
+			var pixels: Variant = p.get("pixels", [])
+			if typeof(pixels) != TYPE_ARRAY:
+				return _err("Parameter 'pixels' must be an Array")
+			var default_color := _parse_color(p.get("color", "#FFFFFFFF"), Color.WHITE)
+			var drawn := 0
+			for item in pixels:
+				var x := -1
+				var y := -1
+				var col := default_color
+				if typeof(item) == TYPE_DICTIONARY:
+					x = int(item.get("x", -1))
+					y = int(item.get("y", -1))
+					if item.has("color"):
+						col = _parse_color(item["color"], default_color)
+				elif typeof(item) == TYPE_ARRAY and item.size() >= 2:
+					x = int(item[0])
+					y = int(item[1])
+					if item.size() >= 3:
+						col = _parse_color(item[2], default_color)
+				if x >= 0 and x < size.x and y >= 0 and y < size.y:
+					img.set_pixel(x, y, col)
+					drawn += 1
+			return {"ok": true, "method": method, "drawn_count": drawn}
+		"draw_ascii_art":
+			var r := _apply_ascii_art_to_image(img, size, p)
+			if not r.has("_error"):
+				r["ok"] = true
+				r["method"] = method
+			return r
+		"draw_rect":
+			var rx := int(p.get("x", 0))
+			var ry := int(p.get("y", 0))
+			var rw := int(p.get("width", 1))
+			var rh := int(p.get("height", 1))
+			var filled := bool(p.get("filled", true))
+			var col := _parse_color(p.get("color", "#FFFFFFFF"), Color.WHITE)
+			var drawn := 0
+			for y in range(ry, ry + rh):
+				for x in range(rx, rx + rw):
+					if x < 0 or x >= size.x or y < 0 or y >= size.y:
+						continue
+					if filled or x == rx or x == rx + rw - 1 or y == ry or y == ry + rh - 1:
+						img.set_pixel(x, y, col)
+						drawn += 1
+			return {"ok": true, "method": method, "drawn_count": drawn}
+		"draw_line":
+			var x0 := int(p.get("x0", 0))
+			var y0 := int(p.get("y0", 0))
+			var x1 := int(p.get("x1", 0))
+			var y1 := int(p.get("y1", 0))
+			var col := _parse_color(p.get("color", "#FFFFFFFF"), Color.WHITE)
+			var drawn := 0
+			var dx := absi(x1 - x0)
+			var sx := 1 if x0 < x1 else -1
+			var dy := -absi(y1 - y0)
+			var sy := 1 if y0 < y1 else -1
+			var err := dx + dy
+			var cx := x0
+			var cy := y0
+			while true:
+				if cx >= 0 and cx < size.x and cy >= 0 and cy < size.y:
+					img.set_pixel(cx, cy, col)
+					drawn += 1
+				if cx == x1 and cy == y1:
+					break
+				var e2 := 2 * err
+				if e2 >= dy:
+					err += dy
+					cx += sx
+				if e2 <= dx:
+					err += dx
+					cy += sy
+			return {"ok": true, "method": method, "drawn_count": drawn}
+		"draw_ellipse":
+			var cx := float(p.get("cx", 0.0))
+			var cy := float(p.get("cy", 0.0))
+			var rx := maxf(float(p.get("rx", 1.0)), 0.5)
+			var ry := maxf(float(p.get("ry", 1.0)), 0.5)
+			var filled := bool(p.get("filled", true))
+			var col := _parse_color(p.get("color", "#FFFFFFFF"), Color.WHITE)
+			var drawn := 0
+			var min_x := maxi(0, int(floor(cx - rx - 1.0)))
+			var max_x := mini(size.x - 1, int(ceil(cx + rx + 1.0)))
+			var min_y := maxi(0, int(floor(cy - ry - 1.0)))
+			var max_y := mini(size.y - 1, int(ceil(cy + ry + 1.0)))
+			for y in range(min_y, max_y + 1):
+				for x in range(min_x, max_x + 1):
+					var nx := (float(x) - cx) / rx
+					var ny := (float(y) - cy) / ry
+					var dist := nx * nx + ny * ny
+					if filled:
+						if dist <= 1.0:
+							img.set_pixel(x, y, col)
+							drawn += 1
+					else:
+						var inner_rx := maxf(rx - 1.0, 0.0)
+						var inner_ry := maxf(ry - 1.0, 0.0)
+						var in_inner := false
+						if inner_rx > 0.0 and inner_ry > 0.0:
+							var inx := (float(x) - cx) / inner_rx
+							var iny := (float(y) - cy) / inner_ry
+							in_inner = (inx * inx + iny * iny) < 1.0
+						if dist <= 1.0 and not in_inner:
+							img.set_pixel(x, y, col)
+							drawn += 1
+			return {"ok": true, "method": method, "drawn_count": drawn}
+		"flood_fill":
+			var sx := int(p.get("x", 0))
+			var sy := int(p.get("y", 0))
+			var fill_col := _parse_color(p.get("color", "#FFFFFFFF"), Color.WHITE)
+			var tolerance := clampf(float(p.get("tolerance", 0.01)), 0.0, 1.0)
+			if sx < 0 or sx >= size.x or sy < 0 or sy >= size.y:
+				return _err("Seed point out of bounds")
+			var target := img.get_pixel(sx, sy)
+			if _colors_match(target, fill_col, 0.001):
+				return {"ok": true, "method": method, "filled_count": 0}
+			var visited := PackedByteArray()
+			visited.resize(size.x * size.y)
+			var queue: Array[Vector2i] = [Vector2i(sx, sy)]
+			visited[sy * size.x + sx] = 1
+			var head := 0
+			var count := 0
+			while head < queue.size():
+				var pt := queue[head]
+				head += 1
+				img.set_pixel(pt.x, pt.y, fill_col)
+				count += 1
+				for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					var n: Vector2i = pt + d
+					if n.x < 0 or n.x >= size.x or n.y < 0 or n.y >= size.y:
+						continue
+					var idx := n.y * size.x + n.x
+					if visited[idx] == 1:
+						continue
+					if _colors_match(img.get_pixel(n.x, n.y), target, tolerance):
+						visited[idx] = 1
+						queue.append(n)
+			return {"ok": true, "method": method, "filled_count": count}
+		"clear_cel":
+			img.fill(Color.TRANSPARENT)
+			return {"ok": true, "method": method}
+		"shift_cel":
+			var dx := int(p.get("dx", 0))
+			var dy := int(p.get("dy", 0))
+			var wrap := bool(p.get("wrap", false))
+			var src := img.duplicate() as Image
+			img.fill(Color.TRANSPARENT)
+			for y in size.y:
+				for x in size.x:
+					var c := src.get_pixel(x, y)
+					if c.a <= 0.0:
+						continue
+					var nx := x + dx
+					var ny := y + dy
+					if wrap:
+						nx = posmod(nx, size.x)
+						ny = posmod(ny, size.y)
+					if nx >= 0 and nx < size.x and ny >= 0 and ny < size.y:
+						img.set_pixel(nx, ny, c)
+			return {"ok": true, "method": method, "dx": dx, "dy": dy}
+		"auto_outline":
+			var outline_col := _parse_color(p.get("color", "#141013FF"), Color(0.08, 0.06, 0.08, 1.0))
+			var thickness := clampi(int(p.get("thickness", 1)), 1, 4)
+			var diagonal := bool(p.get("diagonal", false))
+			var inside := bool(p.get("inside", false))
+			var dirs: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+			if diagonal:
+				dirs.append_array([Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)])
+			var total_added := 0
+			for _step in thickness:
+				var src := img.duplicate() as Image
+				for y in size.y:
+					for x in size.x:
+						var cur := src.get_pixel(x, y)
+						if inside:
+							if cur.a > 0.05:
+								for d in dirs:
+									var nx := x + d.x
+									var ny := y + d.y
+									if nx < 0 or nx >= size.x or ny < 0 or ny >= size.y or src.get_pixel(nx, ny).a <= 0.05:
+										img.set_pixel(x, y, outline_col)
+										total_added += 1
+										break
+						else:
+							if cur.a <= 0.05:
+								for d in dirs:
+									var nx := x + d.x
+									var ny := y + d.y
+									if nx >= 0 and nx < size.x and ny >= 0 and ny < size.y and src.get_pixel(nx, ny).a > 0.05:
+										img.set_pixel(x, y, outline_col)
+										total_added += 1
+										break
+			return {"ok": true, "method": method, "outlined_pixels": total_added}
+		"auto_shading":
+			var light_dir_name := str(p.get("light_dir", "top_left")).to_lower()
+			var highlight_strength := clampf(float(p.get("highlight_strength", 0.22)), 0.0, 0.8)
+			var shadow_strength := clampf(float(p.get("shadow_strength", 0.28)), 0.0, 0.8)
+			var hue_shift := bool(p.get("hue_shift", true))
+			var light_vec := Vector2i(-1, -1)
+			match light_dir_name:
+				"top": light_vec = Vector2i(0, -1)
+				"top_right": light_vec = Vector2i(1, -1)
+				"left": light_vec = Vector2i(-1, 0)
+				"right": light_vec = Vector2i(1, 0)
+				"bottom": light_vec = Vector2i(0, 1)
+				_: light_vec = Vector2i(-1, -1)
+			var src := img.duplicate() as Image
+			var shaded := 0
+			for y in size.y:
+				for x in size.x:
+					var c := src.get_pixel(x, y)
+					if c.a <= 0.05 or c.v < 0.16:
+						continue
+					var lx := x + light_vec.x
+					var ly := y + light_vec.y
+					var sx := x - light_vec.x
+					var sy := y - light_vec.y
+					var light_exposed := (lx < 0 or lx >= size.x or ly < 0 or ly >= size.y or src.get_pixel(lx, ly).a <= 0.05)
+					var shadow_exposed := (sx < 0 or sx >= size.x or sy < 0 or sy >= size.y or src.get_pixel(sx, sy).a <= 0.05)
+					if light_exposed and not shadow_exposed:
+						var h := c.h
+						var s := c.s
+						var v := clampf(c.v + highlight_strength, 0.0, 1.0)
+						if hue_shift:
+							h = fposmod(lerp_angle(h * TAU, 0.15 * TAU, 0.08) / TAU, 1.0)
+							s = clampf(s * 0.92, 0.0, 1.0)
+						img.set_pixel(x, y, Color.from_hsv(h, s, v, c.a))
+						shaded += 1
+					elif shadow_exposed and not light_exposed:
+						var h := c.h
+						var s := c.s
+						var v := clampf(c.v * (1.0 - shadow_strength), 0.05, 1.0)
+						if hue_shift:
+							h = fposmod(lerp_angle(h * TAU, 0.68 * TAU, 0.10) / TAU, 1.0)
+							s = clampf(s * 1.12, 0.0, 1.0)
+						img.set_pixel(x, y, Color.from_hsv(h, s, v, c.a))
+						shaded += 1
+			return {"ok": true, "method": method, "shaded_pixels": shaded}
+		_:
+			return _err("Unsupported batch draw method: %s" % method)
+
+
+func _cmd_execute_batch(params: Dictionary) -> Dictionary:
+	var ops_raw: Variant = params.get("operations", [])
+	if typeof(ops_raw) != TYPE_ARRAY:
+		return _err("Parameter 'operations' must be an Array")
+	var ops: Array = ops_raw
+	if ops.is_empty():
+		return {"ok": true, "count": 0, "single_undo": false, "results": []}
+
+	var project := Global.current_project
+	var action_name := str(params.get("action_name", "Agent Batch (%d ops)" % ops.size()))
+
+	# Fast path: if all operations are pixel-drawing ops on the same cel, coalesce into ONE UndoRedo step
+	var can_coalesce := (project != null)
+	var target_frame := int(params.get("frame", project.current_frame)) if project != null else -1
+	var target_layer := int(params.get("layer", project.current_layer)) if project != null else -1
+
+	if can_coalesce:
+		for item in ops:
+			if typeof(item) != TYPE_DICTIONARY:
+				can_coalesce = false
+				break
+			var op_dict: Dictionary = item
+			var m := str(op_dict.get("method", ""))
+			if not (m in _BATCH_DRAW_METHODS):
+				can_coalesce = false
+				break
+			var op_params: Dictionary = op_dict.get("params", {}) if typeof(op_dict.get("params", {})) == TYPE_DICTIONARY else {}
+			var op_f := int(op_params.get("frame", target_frame))
+			var op_l := int(op_params.get("layer", target_layer))
+			if op_f != target_frame or op_l != target_layer:
+				can_coalesce = false
+				break
+
+	if can_coalesce:
+		var ctx := _resolve_cel({"frame": target_frame, "layer": target_layer})
+		if ctx.has("_error"):
+			return ctx
+		return _edit_cel_with_undo(ctx, action_name, func(img: Image, size: Vector2i) -> Dictionary:
+			var results := []
+			for item in ops:
+				var op_dict: Dictionary = item
+				var m := str(op_dict.get("method", ""))
+				var op_params: Dictionary = op_dict.get("params", {}) if typeof(op_dict.get("params", {})) == TYPE_DICTIONARY else {}
+				var res := _apply_draw_op_on_image(m, op_params, img, size)
+				if res.has("_error"):
+					return res
+				results.append(res)
+			return {"count": results.size(), "single_undo": true, "results": results}
+		)
+
+	# General sequential execution for mixed project/layer/frame batches
+	var seq_results := []
+	for item in ops:
+		if typeof(item) != TYPE_DICTIONARY:
+			return _err("Each operation in 'operations' must be an object with 'method' and 'params'")
+		var op_dict: Dictionary = item
+		var m := str(op_dict.get("method", ""))
+		if m == "execute_batch":
+			return _err("Nested execute_batch is not allowed")
+		var op_params: Dictionary = {}
+		if op_dict.has("params") and typeof(op_dict["params"]) == TYPE_DICTIONARY:
+			op_params = (op_dict["params"] as Dictionary).duplicate()
+		if params.has("frame") and not op_params.has("frame"):
+			op_params["frame"] = params["frame"]
+		if params.has("layer") and not op_params.has("layer"):
+			op_params["layer"] = params["layer"]
+		var res := _dispatch(m, op_params)
+		if res.has("_error"):
+			return res
+		seq_results.append({"method": m, "result": res})
+	return {"ok": true, "count": seq_results.size(), "single_undo": false, "results": seq_results}
+
+
 func _cmd_add_layer(params: Dictionary) -> Dictionary:
 	var project := Global.current_project
 	if project == null:
@@ -930,7 +1312,7 @@ func _cmd_render_canvas_preview(params: Dictionary) -> Dictionary:
 	if frame_idx < 0 or frame_idx >= project.frames.size():
 		return _err("Frame index out of range: %d" % frame_idx)
 
-	var scale := clampi(int(params.get("scale", 8)), 1, 32)
+	var scale := clampi(int(params.get("scale", 4)), 1, 32)
 	var show_grid := bool(params.get("show_grid", true))
 	var show_coords := bool(params.get("show_coords", true))
 	var grid_step := clampi(int(params.get("grid_step", 4)), 1, 32)
