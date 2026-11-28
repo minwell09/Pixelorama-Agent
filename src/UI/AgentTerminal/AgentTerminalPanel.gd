@@ -1,63 +1,89 @@
 class_name AgentTerminalPanel
 extends VBoxContainer
 
-## Built-in Terminal & AI Agent Console for Pixelorama.
-## Supports:
-## - Running OS shell commands (Linux/macOS bash, Windows cmd) in a background thread
-## - Persistent working directory via `cd`
-## - Command history (Up / Down arrow keys)
-## - Direct AgentBridge slash commands (/ping, /info, /new, /rpc, /help, etc.)
-## - Live WebSocket JSON-RPC activity stream from connected AI Agents / MCP clients
-## - Pop-out floating Window mode
+## Full Interactive PTY Terminal embedded inside Pixelorama.
+## Spawns agent_mcp/pty_bridge.py (real POSIX PTY + pyte VT100 emulator) so you can
+## run interactive CLI/TUI apps like `agy`, `claude`, `bash`, `zsh`, `vim`, etc.
+## directly inside Pixelorama's docked tab or a popped-out floating Window.
 
-var _cwd := ""
-var _history: Array[String] = []
-var _history_idx := -1
-var _worker_thread: Thread = null
-var _running_cmd := false
+const DEFAULT_PTY_PORT := 18766
+const FONT_SIZE := 13
+
+var _pty_host := "127.0.0.1"
+var _pty_port := DEFAULT_PTY_PORT
+var _pty_pid := -1
+var _ws := WebSocketPeer.new()
+var _ws_connected := false
+var _reconnect_timer := 0.0
+var _shell_name := "shell"
+
+var _cols := 90
+var _rows := 24
 var _popup_window: Window = null
 var _dock_parent: Node = null
 
 var _status_label: Label
-var _cwd_label: Label
-var _output: RichTextLabel
-var _input: LineEdit
-var _run_btn: Button
+var _screen_panel: PanelContainer
+var _screen: RichTextLabel
 var _popout_btn: Button
+var _mono_font: Font
 
 
 func _init() -> void:
 	name = "Agent Terminal"
-	custom_minimum_size = Vector2(280, 180)
+	custom_minimum_size = Vector2(360, 220)
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 
 
 func _ready() -> void:
-	_cwd = ProjectSettings.globalize_path("res://")
-	if _cwd.ends_with("/") and _cwd.length() > 1:
-		_cwd = _cwd.substr(0, _cwd.length() - 1)
+	if OS.has_environment("PIXELORAMA_PTY_PORT"):
+		var p := OS.get_environment("PIXELORAMA_PTY_PORT").to_int()
+		if p > 0 and p < 65536:
+			_pty_port = p
 
 	_build_ui()
-	_connect_bridge_signals()
+	if not AgentBridge.peer_count_changed.is_connected(_on_bridge_peers_changed):
+		AgentBridge.peer_count_changed.connect(_on_bridge_peers_changed)
 
-	_append_line("[color=#61AFEF][b]Pixelorama Agent Terminal[/b][/color] — ready.")
-	_append_line(
-		"[color=#98C379]Bridge:[/color] ws://%s:%d  |  Type [color=#E5C07B]/help[/color] for Pixelorama RPC commands or run any OS shell command."
-		% [AgentBridge.get_host(), AgentBridge.get_port()]
-	)
+	_start_pty_bridge()
+	_connect_ws()
 	_update_status()
 
 
 func _exit_tree() -> void:
-	if _worker_thread != null and _worker_thread.is_started():
-		_worker_thread.wait_to_finish()
+	_set_writing_text(false)
+	_ws.close()
+	if _pty_pid > 0:
+		OS.kill(_pty_pid)
+		_pty_pid = -1
 	if is_instance_valid(_popup_window):
 		_popup_window.queue_free()
 
 
+func _process(delta: float) -> void:
+	_ws.poll()
+	var state := _ws.get_ready_state()
+
+	if state == WebSocketPeer.STATE_OPEN:
+		if not _ws_connected:
+			_ws_connected = true
+			_update_status()
+			_send_resize()
+		while _ws.get_available_packet_count() > 0:
+			var raw := _ws.get_packet().get_string_from_utf8()
+			_handle_pty_message(raw)
+	elif state == WebSocketPeer.STATE_CLOSED:
+		if _ws_connected:
+			_ws_connected = false
+			_update_status()
+		_reconnect_timer += delta
+		if _reconnect_timer >= 0.6:
+			_reconnect_timer = 0.0
+			_connect_ws()
+
+
 func _build_ui() -> void:
-	# Header toolbar
 	var toolbar := HBoxContainer.new()
 	toolbar.add_theme_constant_override("separation", 6)
 	add_child(toolbar)
@@ -67,90 +93,171 @@ func _build_ui() -> void:
 	_status_label.clip_text = true
 	toolbar.add_child(_status_label)
 
+	var agy_btn := Button.new()
+	agy_btn.text = "Run agy"
+	agy_btn.tooltip_text = "Launch Antigravity CLI (agy) inside this terminal"
+	agy_btn.pressed.connect(func():
+		_send_input("agy\r")
+		_screen.grab_focus()
+	)
+	toolbar.add_child(agy_btn)
+
 	var demo_btn := Button.new()
 	demo_btn.text = "Knight Demo"
 	demo_btn.tooltip_text = "Run agent_mcp/demo_knight.py"
-	demo_btn.pressed.connect(_on_run_demo_pressed)
+	demo_btn.pressed.connect(func():
+		_send_input("cd agent_mcp && uv run python demo_knight.py\r")
+		_screen.grab_focus()
+	)
 	toolbar.add_child(demo_btn)
 
-	var clear_btn := Button.new()
-	clear_btn.text = "Clear"
-	clear_btn.pressed.connect(_on_clear_pressed)
-	toolbar.add_child(clear_btn)
+	var restart_btn := Button.new()
+	restart_btn.text = "Restart"
+	restart_btn.tooltip_text = "Restart interactive shell session"
+	restart_btn.pressed.connect(func():
+		_send_json({"type": "restart"})
+		_screen.grab_focus()
+	)
+	toolbar.add_child(restart_btn)
 
 	_popout_btn = Button.new()
 	_popout_btn.text = "Pop Out"
-	_popout_btn.tooltip_text = "Open Terminal in a separate floating window"
+	_popout_btn.tooltip_text = "Detach Terminal into a floating window"
 	_popout_btn.pressed.connect(_on_popout_pressed)
 	toolbar.add_child(_popout_btn)
 
-	# Current working directory bar
-	_cwd_label = Label.new()
-	_cwd_label.text = "cwd: %s" % _cwd
-	_cwd_label.clip_text = true
-	_cwd_label.add_theme_color_override("font_color", Color(0.65, 0.72, 0.80))
-	add_child(_cwd_label)
-
-	# Dark terminal output panel
-	var output_panel := PanelContainer.new()
-	output_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	output_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	# Dark interactive terminal screen
+	_screen_panel = PanelContainer.new()
+	_screen_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_screen_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.08, 0.09, 0.11, 1.0)
-	style.border_color = Color(0.20, 0.23, 0.29, 1.0)
+	style.bg_color = Color(0.078, 0.090, 0.122, 1.0)
+	style.border_color = Color(0.22, 0.26, 0.34, 1.0)
 	style.set_border_width_all(1)
 	style.set_content_margin_all(6)
-	output_panel.add_theme_stylebox_override("panel", style)
-	add_child(output_panel)
+	_screen_panel.add_theme_stylebox_override("panel", style)
+	add_child(_screen_panel)
 
-	_output = RichTextLabel.new()
-	_output.bbcode_enabled = true
-	_output.scroll_following = true
-	_output.selection_enabled = true
-	_output.context_menu_enabled = true
-	_output.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_output.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_output.add_theme_color_override("default_color", Color(0.86, 0.89, 0.94))
-	var mono_font := SystemFont.new()
-	mono_font.font_names = PackedStringArray(["JetBrains Mono", "Fira Code", "DejaVu Sans Mono", "Consolas", "Courier New", "monospace"])
-	_output.add_theme_font_override("normal_font", mono_font)
-	_output.add_theme_font_override("bold_font", mono_font)
-	_output.add_theme_font_size_override("normal_font_size", 13)
-	_output.add_theme_font_size_override("bold_font_size", 13)
-	output_panel.add_child(_output)
+	var sys_font := SystemFont.new()
+	sys_font.font_names = PackedStringArray([
+		"JetBrains Mono",
+		"Fira Code",
+		"DejaVu Sans Mono",
+		"Liberation Mono",
+		"Ubuntu Mono",
+		"Consolas",
+		"monospace",
+	])
+	_mono_font = sys_font
 
-	# Command input bar
-	var input_row := HBoxContainer.new()
-	input_row.add_theme_constant_override("separation", 6)
-	add_child(input_row)
+	_screen = RichTextLabel.new()
+	_screen.bbcode_enabled = true
+	_screen.scroll_active = false
+	_screen.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_screen.selection_enabled = true
+	_screen.context_menu_enabled = true
+	_screen.focus_mode = Control.FOCUS_ALL
+	_screen.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_screen.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_screen.add_theme_color_override("default_color", Color(0.86, 0.88, 0.90))
+	_screen.add_theme_font_override("normal_font", _mono_font)
+	_screen.add_theme_font_override("bold_font", _mono_font)
+	_screen.add_theme_font_size_override("normal_font_size", FONT_SIZE)
+	_screen.add_theme_font_size_override("bold_font_size", FONT_SIZE)
+	_screen.text = "[color=#61AFEF]Starting interactive PTY terminal...[/color]"
+	_screen.gui_input.connect(_on_screen_gui_input)
+	_screen.focus_entered.connect(_on_screen_focus_entered)
+	_screen.focus_exited.connect(_on_screen_focus_exited)
+	_screen.resized.connect(_on_screen_resized)
+	_screen_panel.add_child(_screen)
 
-	var prompt_lbl := Label.new()
-	prompt_lbl.text = "$"
-	prompt_lbl.add_theme_color_override("font_color", Color(0.38, 0.82, 0.50))
-	input_row.add_child(prompt_lbl)
-
-	_input = LineEdit.new()
-	_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_input.placeholder_text = "Enter shell command or /help for Pixelorama RPC..."
-	_input.add_theme_font_override("font", mono_font)
-	_input.add_theme_font_size_override("font_size", 13)
-	_input.text_submitted.connect(_on_command_submitted)
-	_input.gui_input.connect(_on_input_gui_input)
-	_input.focus_entered.connect(_on_input_focus_entered)
-	_input.focus_exited.connect(_on_input_focus_exited)
-	input_row.add_child(_input)
-
-	_run_btn = Button.new()
-	_run_btn.text = "Run"
-	_run_btn.pressed.connect(func(): _on_command_submitted(_input.text))
-	input_row.add_child(_run_btn)
+	var hint := Label.new()
+	hint.text = "Click terminal to type (bash / agy / claude)  •  Ctrl+Shift+V: Paste  •  Ctrl+C: Interrupt"
+	hint.clip_text = true
+	hint.add_theme_color_override("font_color", Color(0.55, 0.62, 0.72))
+	hint.add_theme_font_size_override("font_size", 11)
+	add_child(hint)
 
 
-func _connect_bridge_signals() -> void:
-	if not AgentBridge.rpc_logged.is_connected(_on_bridge_rpc_logged):
-		AgentBridge.rpc_logged.connect(_on_bridge_rpc_logged)
-	if not AgentBridge.peer_count_changed.is_connected(_on_peer_count_changed):
-		AgentBridge.peer_count_changed.connect(_on_peer_count_changed)
+func _start_pty_bridge() -> void:
+	var project_dir := ProjectSettings.globalize_path("res://")
+	if project_dir.ends_with("/") and project_dir.length() > 1:
+		project_dir = project_dir.substr(0, project_dir.length() - 1)
+	var mcp_dir := project_dir.path_join("agent_mcp")
+	var script_path := mcp_dir.path_join("pty_bridge.py")
+	if not FileAccess.file_exists(script_path):
+		_screen.text = "[color=#E06C75]Missing agent_mcp/pty_bridge.py[/color]"
+		return
+
+	var venv_python := mcp_dir.path_join(".venv/bin/python")
+	var args := PackedStringArray([
+		script_path,
+		"--host", _pty_host,
+		"--port", str(_pty_port),
+		"--cwd", project_dir,
+		"--cols", str(_cols),
+		"--rows", str(_rows),
+	])
+
+	if FileAccess.file_exists(venv_python):
+		_pty_pid = OS.create_process(venv_python, args)
+	else:
+		var uv_args := PackedStringArray(["--directory", mcp_dir, "run", "python"])
+		uv_args.append_array(args)
+		_pty_pid = OS.create_process("uv", uv_args)
+
+	if _pty_pid <= 0:
+		_screen.text = "[color=#E06C75]Failed to spawn pty_bridge.py. Run 'cd agent_mcp && uv sync' first.[/color]"
+
+
+func _connect_ws() -> void:
+	_ws = WebSocketPeer.new()
+	_ws.inbound_buffer_size = 8 * 1024 * 1024
+	_ws.outbound_buffer_size = 2 * 1024 * 1024
+	_ws.connect_to_url("ws://%s:%d" % [_pty_host, _pty_port])
+
+
+func _send_json(payload: Dictionary) -> void:
+	if _ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+		_ws.send_text(JSON.stringify(payload))
+
+
+func _send_input(data: String) -> void:
+	if data.is_empty():
+		return
+	_send_json({"type": "input", "data": data})
+
+
+func _handle_pty_message(raw: String) -> void:
+	var parsed: Variant = JSON.parse_string(raw)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return
+	var msg: Dictionary = parsed
+	if msg.get("type", "") == "screen":
+		var sh := str(msg.get("shell", _shell_name))
+		if sh != _shell_name:
+			_shell_name = sh
+			_update_status()
+		if is_instance_valid(_screen):
+			_screen.text = str(msg.get("bbcode", ""))
+
+
+func _on_screen_resized() -> void:
+	_send_resize()
+
+
+func _send_resize() -> void:
+	if not is_instance_valid(_screen) or _mono_font == null:
+		return
+	var char_size := _mono_font.get_string_size("W", HORIZONTAL_ALIGNMENT_LEFT, -1, FONT_SIZE)
+	var line_h := maxf(_mono_font.get_height(FONT_SIZE) + 2.0, float(FONT_SIZE + 3))
+	var char_w := maxf(char_size.x, 7.5)
+	var new_cols := clampi(int(_screen.size.x / char_w) - 1, 30, 260)
+	var new_rows := clampi(int(_screen.size.y / line_h), 6, 100)
+	if new_cols != _cols or new_rows != _rows:
+		_cols = new_cols
+		_rows = new_rows
+		_send_json({"type": "resize", "cols": _cols, "rows": _rows})
 
 
 func _set_writing_text(active: bool) -> void:
@@ -159,90 +266,125 @@ func _set_writing_text(active: bool) -> void:
 			get_tree().current_scene.is_writing_text = active
 
 
-func _on_input_focus_entered() -> void:
+func _on_screen_focus_entered() -> void:
 	_set_writing_text(true)
+	var style := _screen_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	if style != null:
+		style.border_color = Color(0.38, 0.69, 0.94, 1.0)
 
 
-func _on_input_focus_exited() -> void:
+func _on_screen_focus_exited() -> void:
 	_set_writing_text(false)
+	var style := _screen_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	if style != null:
+		style.border_color = Color(0.22, 0.26, 0.34, 1.0)
 
 
-func _on_input_gui_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_UP and not _history.is_empty():
-			if _history_idx == -1:
-				_history_idx = _history.size() - 1
-			elif _history_idx > 0:
-				_history_idx -= 1
-			_input.text = _history[_history_idx]
-			_input.caret_column = _input.text.length()
+func _on_screen_gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed:
+		_screen.grab_focus()
+		return
+
+	if event is InputEventKey and event.pressed:
+		var key := event as InputEventKey
+
+		# Paste: Ctrl+Shift+V
+		if key.ctrl_pressed and key.shift_pressed and key.keycode == KEY_V:
+			var clip := DisplayServer.clipboard_get()
+			if not clip.is_empty():
+				_send_input(clip)
 			accept_event()
-		elif event.keycode == KEY_DOWN and not _history.is_empty():
-			if _history_idx != -1:
-				_history_idx += 1
-				if _history_idx >= _history.size():
-					_history_idx = -1
-					_input.text = ""
-				else:
-					_input.text = _history[_history_idx]
-					_input.caret_column = _input.text.length()
+			return
+
+		# Copy selection: Ctrl+Shift+C
+		if key.ctrl_pressed and key.shift_pressed and key.keycode == KEY_C:
+			var sel := _screen.get_selected_text()
+			if not sel.is_empty():
+				DisplayServer.clipboard_set(sel)
 			accept_event()
+			return
+
+		var seq := _key_event_to_ansi(key)
+		if not seq.is_empty():
+			_send_input(seq)
+			accept_event()
+
+
+func _key_event_to_ansi(key: InputEventKey) -> String:
+	# Ctrl+A .. Ctrl+Z
+	if key.ctrl_pressed and not key.alt_pressed:
+		if key.keycode >= KEY_A and key.keycode <= KEY_Z:
+			return String.chr(key.keycode - KEY_A + 1)
+		if key.keycode == KEY_BRACKETLEFT:
+			return "\u001b"
+		if key.keycode == KEY_BACKSLASH:
+			return "\u001c"
+		if key.keycode == KEY_BRACKETRIGHT:
+			return "\u001d"
+
+	match key.keycode:
+		KEY_ENTER, KEY_KP_ENTER:
+			return "\r"
+		KEY_BACKSPACE:
+			return "\u007f"
+		KEY_TAB:
+			return "\u001b[Z" if key.shift_pressed else "\t"
+		KEY_ESCAPE:
+			return "\u001b"
+		KEY_UP:
+			return "\u001b[A"
+		KEY_DOWN:
+			return "\u001b[B"
+		KEY_RIGHT:
+			return "\u001b[C"
+		KEY_LEFT:
+			return "\u001b[D"
+		KEY_HOME:
+			return "\u001b[H"
+		KEY_END:
+			return "\u001b[F"
+		KEY_DELETE:
+			return "\u001b[3~"
+		KEY_PAGEUP:
+			return "\u001b[5~"
+		KEY_PAGEDOWN:
+			return "\u001b[6~"
+		KEY_INSERT:
+			return "\u001b[2~"
+
+	if key.unicode > 0:
+		var ch := String.chr(key.unicode)
+		if key.alt_pressed:
+			return "\u001b" + ch
+		return ch
+	return ""
+
+
+func _on_bridge_peers_changed(_count: int) -> void:
+	_update_status()
 
 
 func _update_status() -> void:
 	if not is_instance_valid(_status_label):
 		return
-	var state_str := "ON" if AgentBridge.is_listening() else "OFF"
-	_status_label.text = "WS %s (%s:%d | clients: %d)" % [
-		state_str,
+	var pty_state := _shell_name if _ws_connected else "connecting..."
+	_status_label.text = "PTY: %s  |  Bridge: %s:%d (%d)" % [
+		pty_state,
 		AgentBridge.get_host(),
 		AgentBridge.get_port(),
 		AgentBridge.get_peer_count(),
 	]
 
 
-func _on_peer_count_changed(_count: int) -> void:
-	_update_status()
-
-
-func _on_bridge_rpc_logged(direction: String, summary: String) -> void:
-	var color := "#56B6C2" if direction == "IN" else "#98C379"
-	if direction == "ERR":
-		color = "#E06C75"
-	_append_line("[color=%s][RPC %s][/color] %s" % [color, direction, _escape_bbcode(summary)])
-
-
-func _escape_bbcode(text: String) -> String:
-	return text.replace("[", "[lb]")
-
-
-func _append_line(bbcode_text: String) -> void:
-	if is_instance_valid(_output):
-		_output.append_text(bbcode_text + "\n")
-
-
-func _on_clear_pressed() -> void:
-	if is_instance_valid(_output):
-		_output.clear()
-
-
-func _on_run_demo_pressed() -> void:
-	var mcp_dir := _cwd.path_join("agent_mcp")
-	if DirAccess.dir_exists_absolute(mcp_dir):
-		_on_command_submitted("cd \"%s\" && uv run python demo_knight.py" % mcp_dir)
-	else:
-		_on_command_submitted("uv run python agent_mcp/demo_knight.py")
-
-
 func _on_popout_pressed() -> void:
 	if is_instance_valid(_popup_window):
-		# Dock back
 		_popup_window.remove_child(self)
 		if is_instance_valid(_dock_parent):
 			_dock_parent.add_child(self)
 		_popup_window.queue_free()
 		_popup_window = null
 		_popout_btn.text = "Pop Out"
+		call_deferred("_send_resize")
 		return
 
 	_dock_parent = get_parent()
@@ -251,165 +393,14 @@ func _on_popout_pressed() -> void:
 	_dock_parent.remove_child(self)
 
 	_popup_window = Window.new()
-	_popup_window.title = "Pixelorama — Agent Terminal"
-	_popup_window.size = Vector2i(760, 440)
-	_popup_window.min_size = Vector2i(400, 240)
+	_popup_window.title = "Pixelorama — Interactive Terminal"
+	_popup_window.size = Vector2i(900, 540)
+	_popup_window.min_size = Vector2i(480, 280)
 	_popup_window.close_requested.connect(_on_popout_pressed)
 	Global.control.add_child(_popup_window)
 	_popup_window.add_child(self)
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_popup_window.popup_centered()
 	_popout_btn.text = "Dock Back"
-
-
-func _on_command_submitted(raw_cmd: String) -> void:
-	var cmd := raw_cmd.strip_edges()
-	if cmd.is_empty():
-		return
-	_input.clear()
-	if _history.is_empty() or _history[-1] != cmd:
-		_history.append(cmd)
-	_history_idx = -1
-
-	_append_line("[color=#61AFEF]$[/color] [b]%s[/b]" % _escape_bbcode(cmd))
-
-	if cmd == "clear" or cmd == "/clear":
-		_on_clear_pressed()
-		return
-	if cmd.begins_with("/"):
-		_handle_slash_command(cmd)
-		return
-	if cmd == "cd" or cmd.begins_with("cd "):
-		_handle_cd(cmd)
-		return
-
-	_run_shell_command_async(cmd)
-
-
-func _handle_cd(cmd: String) -> void:
-	var target := cmd.substr(2).strip_edges().trim_prefix("\"").trim_suffix("\"")
-	if target.is_empty():
-		target = OS.get_environment("HOME")
-		if target.is_empty():
-			target = ProjectSettings.globalize_path("res://")
-	var next_path := target if target.is_absolute_path() else _cwd.path_join(target)
-	next_path = next_path.simplify_path()
-	if DirAccess.dir_exists_absolute(next_path):
-		_cwd = next_path
-		_cwd_label.text = "cwd: %s" % _cwd
-	else:
-		_append_line("[color=#E06C75]cd: no such directory: %s[/color]" % _escape_bbcode(next_path))
-
-
-func _handle_slash_command(cmd: String) -> void:
-	var parts := cmd.split(" ", false)
-	var verb := parts[0].to_lower()
-	match verb:
-		"/help":
-			_append_line("[color=#E5C07B]Built-in Pixelorama Agent Commands:[/color]")
-			_append_line("  /ping                        — Check AgentBridge status")
-			_append_line("  /info                        — Show active project info")
-			_append_line("  /new <name> <w> <h>          — Create new project")
-			_append_line("  /rect <x> <y> <w> <h> <#hex> — Draw filled rectangle")
-			_append_line("  /shade [light_dir]           — Apply pixel-art auto shading")
-			_append_line("  /outline [#hex]              — Apply pixel-art auto outline")
-			_append_line("  /undo  |  /redo              — Undo / Redo last action")
-			_append_line("  /rpc <method> [json_params]  — Call any AgentBridge JSON-RPC method")
-			_append_line("  /clear                       — Clear terminal output")
-			_append_line("  (Any other text runs directly in your OS shell!)")
-		"/ping":
-			_print_rpc_result(AgentBridge.execute_local_rpc("ping", {}))
-		"/info":
-			_print_rpc_result(AgentBridge.execute_local_rpc("get_project_info", {}))
-		"/undo":
-			_print_rpc_result(AgentBridge.execute_local_rpc("undo", {}))
-		"/redo":
-			_print_rpc_result(AgentBridge.execute_local_rpc("redo", {}))
-		"/new":
-			var p_name := parts[1] if parts.size() >= 2 else "agent_sprite"
-			var w := int(parts[2]) if parts.size() >= 3 else 32
-			var h := int(parts[3]) if parts.size() >= 4 else 32
-			_print_rpc_result(AgentBridge.execute_local_rpc("create_project", {"name": p_name, "width": w, "height": h}))
-		"/rect":
-			if parts.size() < 6:
-				_append_line("[color=#E06C75]Usage: /rect <x> <y> <w> <h> <#RRGGBBAA>[/color]")
-				return
-			_print_rpc_result(AgentBridge.execute_local_rpc("draw_rect", {
-				"x": int(parts[1]),
-				"y": int(parts[2]),
-				"width": int(parts[3]),
-				"height": int(parts[4]),
-				"color": parts[5],
-			}))
-		"/shade":
-			var dir := parts[1] if parts.size() >= 2 else "top_left"
-			_print_rpc_result(AgentBridge.execute_local_rpc("auto_shading", {"light_dir": dir}))
-		"/outline":
-			var col := parts[1] if parts.size() >= 2 else "#141013FF"
-			_print_rpc_result(AgentBridge.execute_local_rpc("auto_outline", {"color": col}))
-		"/rpc":
-			if parts.size() < 2:
-				_append_line("[color=#E06C75]Usage: /rpc <method> [json_params][/color]")
-				return
-			var method := parts[1]
-			var params := {}
-			var space_idx := cmd.find(method) + method.length()
-			var rest := cmd.substr(space_idx).strip_edges()
-			if not rest.is_empty():
-				var parsed: Variant = JSON.parse_string(rest)
-				if typeof(parsed) == TYPE_DICTIONARY:
-					params = parsed
-				else:
-					_append_line("[color=#E06C75]Invalid JSON params: %s[/color]" % _escape_bbcode(rest))
-					return
-			_print_rpc_result(AgentBridge.execute_local_rpc(method, params))
-		_:
-			_append_line("[color=#E06C75]Unknown command: %s (try /help)[/color]" % _escape_bbcode(verb))
-
-
-func _print_rpc_result(res: Dictionary) -> void:
-	if res.has("_error"):
-		_append_line("[color=#E06C75]Error: %s[/color]" % _escape_bbcode(str(res["_error"])))
-	else:
-		_append_line("[color=#98C379]%s[/color]" % _escape_bbcode(JSON.stringify(res)))
-
-
-func _run_shell_command_async(cmd: String) -> void:
-	if _running_cmd:
-		_append_line("[color=#E5C07B]A command is already running. Please wait for it to finish.[/color]")
-		return
-	if _worker_thread != null and _worker_thread.is_started():
-		_worker_thread.wait_to_finish()
-
-	_running_cmd = true
-	_run_btn.disabled = true
-	var captured_cwd := _cwd
-
-	_worker_thread = Thread.new()
-	_worker_thread.start(func():
-		var output := []
-		var exit_code := -1
-		if OS.get_name() == "Windows":
-			var win_cmd := "cd /d \"%s\" && %s" % [captured_cwd, cmd]
-			exit_code = OS.execute("cmd.exe", ["/C", win_cmd], output, true)
-		else:
-			var unix_cmd := "cd \"%s\" && %s" % [captured_cwd.replace("\"", "\\\""), cmd]
-			exit_code = OS.execute("/bin/bash", ["-lc", unix_cmd], output, true)
-		call_deferred("_on_shell_command_finished", exit_code, output)
-	)
-
-
-func _on_shell_command_finished(exit_code: int, output: Array) -> void:
-	if _worker_thread != null and _worker_thread.is_started():
-		_worker_thread.wait_to_finish()
-	_running_cmd = false
-	if is_instance_valid(_run_btn):
-		_run_btn.disabled = false
-
-	for chunk in output:
-		var text := str(chunk).strip_edges(false, true)
-		if not text.is_empty():
-			_append_line(_escape_bbcode(text))
-
-	if exit_code != 0:
-		_append_line("[color=#E06C75][exit code: %d][/color]" % exit_code)
+	call_deferred("_send_resize")
+	_screen.grab_focus()

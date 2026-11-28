@@ -66,14 +66,13 @@ When ready, Pixelorama prints:
 [AgentBridge] Listening on ws://127.0.0.1:18765
 ```
 
-### Built-in Terminal Window (`Agent Terminal`)
+### Built-in Interactive Terminal (`Agent Terminal`)
 
-In GUI mode, Pixelorama automatically mounts an **Agent Terminal** dockable panel (accessible via the dock tabs or **Window → Panels → Agent Terminal**, with a **Pop Out** button to detach it into a separate floating window):
+In GUI mode, Pixelorama automatically mounts a **real interactive PTY terminal** (`Agent Terminal` dockable panel, also accessible via **Window → Panels → Agent Terminal**, with a **Pop Out** button to open a `900×540` floating window):
 
-- **OS Shell:** Run any Linux/macOS (`bash`) or Windows (`cmd.exe`) command directly inside Pixelorama (with persistent `cd`, async background execution, and Up/Down command history).
-- **Live RPC Stream:** Watch incoming/outgoing WebSocket JSON-RPC calls from external AI agents in real time.
-- **Direct Slash Commands:** Type `/help`, `/ping`, `/info`, `/new <name> <w> <h>`, `/rect <x> <y> <w> <h> <#hex>`, `/shade`, `/outline`, `/undo`, `/redo`, or `/rpc <method> <json>` directly inside the terminal.
-- **One-Click Demo:** Click **Knight Demo** in the toolbar to run `agent_mcp/demo_knight.py` immediately.
+- **Full Interactive PTY + VT100 Emulation:** Powered by `agent_mcp/pty_bridge.py` (`pty` + `pyte`), supporting interactive CLI/TUI apps such as **`agy`**, `claude`, `bash`, `zsh`, `vim`, `htop`, etc.
+- **Full Keyboard & Resize Support:** Click the terminal to type directly (Pixelorama canvas hotkeys are automatically paused while focused). Supports arrow keys, Tab, Backspace, Ctrl+C/D/Z/L, Ctrl+Shift+V (paste), Ctrl+Shift+C (copy), and automatic `TIOCSWINSZ` resizing.
+- **Quick Actions:** One-click **Run agy**, **Knight Demo**, **Restart**, and **Pop Out / Dock Back** buttons in the toolbar.
 
 ### 3. Install Python MCP Server Dependencies
 

@@ -9,6 +9,7 @@ description = "MCP server and Vision Feedback Loop client for AI-controlled Pixe
 requires-python = ">=3.10"
 dependencies = [
     "mcp>=1.6.0",
+    "pyte>=0.8.2",
     "websockets>=14.0",
 ]
 
@@ -17,4 +18,4 @@ pixelorama-mcp = "server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = []
-only-include = ["server.py", "bridge_client.py", "prompts.py", "demo_knight.py"]
+only-include = ["server.py", "bridge_client.py", "prompts.py", "demo_knight.py", "pty_bridge.py"]
