@@ -192,12 +192,20 @@ func _dispatch(method: String, params: Dictionary) -> Dictionary:
 			return _cmd_get_project_info()
 		"create_project":
 			return _cmd_create_project(params)
+		"open_pxo":
+			return _cmd_open_pxo(params)
+		"import_image_to_cel":
+			return _cmd_import_image_to_cel(params)
+		"get_cel_pixels":
+			return _cmd_get_cel_pixels(params)
+		"get_project_palette":
+			return _cmd_get_project_palette(params)
 		"undo":
 			return _cmd_undo()
 		"redo":
 			return _cmd_redo()
 
-		# Phase 2: Drawing & Animation primitives
+		# Phase 2: Drawing, Transform & Animation primitives
 		"draw_pixels":
 			return _cmd_draw_pixels(params)
 		"draw_ascii_art":
@@ -214,6 +222,18 @@ func _dispatch(method: String, params: Dictionary) -> Dictionary:
 			return _cmd_clear_cel(params)
 		"shift_cel":
 			return _cmd_shift_cel(params)
+		"flip_cel":
+			return _cmd_flip_cel(params)
+		"rotate_cel":
+			return _cmd_rotate_cel(params)
+		"replace_color":
+			return _cmd_replace_color(params)
+		"adjust_cel_hsv":
+			return _cmd_adjust_cel_hsv(params)
+		"dither_rect":
+			return _cmd_dither_rect(params)
+		"copy_cel":
+			return _cmd_copy_cel(params)
 		"auto_outline":
 			return _cmd_auto_outline(params)
 		"auto_shading":
@@ -222,12 +242,24 @@ func _dispatch(method: String, params: Dictionary) -> Dictionary:
 			return _cmd_execute_batch(params)
 		"add_layer":
 			return _cmd_add_layer(params)
+		"update_layer":
+			return _cmd_update_layer(params)
+		"delete_layer":
+			return _cmd_delete_layer(params)
+		"move_layer":
+			return _cmd_move_layer(params)
+		"merge_layers":
+			return _cmd_merge_layers(params)
 		"set_layer_visibility":
 			return _cmd_set_layer_visibility(params)
 		"select_cel":
 			return _cmd_select_cel(params)
 		"add_frame":
 			return _cmd_add_frame(params)
+		"delete_frame":
+			return _cmd_delete_frame(params)
+		"set_frame_duration":
+			return _cmd_set_frame_duration(params)
 		"duplicate_frame":
 			return _cmd_duplicate_frame(params)
 		"set_fps":
@@ -235,13 +267,17 @@ func _dispatch(method: String, params: Dictionary) -> Dictionary:
 		"add_animation_tag":
 			return _cmd_add_animation_tag(params)
 
-		# Phase 3: Vision Feedback & Export
+		# Phase 3: Vision Feedback & Godot Export Pipeline
 		"render_canvas_preview":
 			return _cmd_render_canvas_preview(params)
 		"export_frame_png":
 			return _cmd_export_frame_png(params)
 		"export_spritesheet":
 			return _cmd_export_spritesheet(params)
+		"export_godot_spriteframes":
+			return _cmd_export_godot_spriteframes(params)
+		"export_tileset_metadata":
+			return _cmd_export_tileset_metadata(params)
 		"save_pxo":
 			return _cmd_save_pxo(params)
 		_:
@@ -373,6 +409,9 @@ func _cmd_get_project_info() -> Dictionary:
 			"name": layer.name,
 			"visible": layer.visible,
 			"opacity": layer.opacity,
+			"locked": layer.locked,
+			"clipping_mask": layer.clipping_mask,
+			"blend_mode": _blend_mode_to_name(layer.blend_mode),
 			"type": layer.get_layer_type(),
 		})
 
@@ -848,6 +887,11 @@ const _BATCH_DRAW_METHODS := [
 	"flood_fill",
 	"clear_cel",
 	"shift_cel",
+	"flip_cel",
+	"rotate_cel",
+	"replace_color",
+	"adjust_cel_hsv",
+	"dither_rect",
 	"auto_outline",
 	"auto_shading",
 ]
@@ -1094,6 +1138,32 @@ func _apply_draw_op_on_image(method: String, p: Dictionary, img: Image, size: Ve
 						img.set_pixel(x, y, Color.from_hsv(h, s, v, c.a))
 						shaded += 1
 			return {"ok": true, "method": method, "shaded_pixels": shaded}
+		"flip_cel":
+			var r := _apply_flip_to_image(img, p)
+			r["ok"] = true
+			r["method"] = method
+			return r
+		"rotate_cel":
+			var r := _apply_rotate_to_image(img, size, p)
+			if not r.has("_error"):
+				r["ok"] = true
+				r["method"] = method
+			return r
+		"replace_color":
+			var r := _apply_replace_color_to_image(img, size, p)
+			r["ok"] = true
+			r["method"] = method
+			return r
+		"adjust_cel_hsv":
+			var r := _apply_hsv_to_image(img, size, p)
+			r["ok"] = true
+			r["method"] = method
+			return r
+		"dither_rect":
+			var r := _apply_dither_rect_to_image(img, size, p)
+			r["ok"] = true
+			r["method"] = method
+			return r
 		_:
 			return _err("Unsupported batch draw method: %s" % method)
 
@@ -1499,3 +1569,906 @@ func _cmd_save_pxo(params: Dictionary) -> Dictionary:
 		output_path += ".pxo"
 	var ok := OpenSave.save_pxo_file(output_path, false, project)
 	return {"ok": ok, "output_path": output_path}
+
+
+# ============================================================================
+# Phase 4: Senior Pixel Artist & Godot Asset Pipeline Extensions
+# ============================================================================
+
+func _blend_mode_to_name(mode: int) -> String:
+	for k in BaseLayer.BlendModes.keys():
+		if int(BaseLayer.BlendModes[k]) == mode:
+			return str(k).to_lower()
+	return "normal"
+
+
+func _parse_blend_mode(mode_name: String) -> int:
+	var upper := mode_name.strip_edges().to_upper().replace(" ", "_").replace("-", "_")
+	if BaseLayer.BlendModes.has(upper):
+		return int(BaseLayer.BlendModes[upper])
+	return -999
+
+
+func _cmd_open_pxo(params: Dictionary) -> Dictionary:
+	var path := str(params.get("path", "")).strip_edges()
+	if path.is_empty():
+		return _err("Missing parameter 'path'")
+	if not FileAccess.file_exists(path):
+		return _err("PXO file not found: %s" % path)
+	OpenSave.open_pxo_file(path, false, false)
+	var info := _cmd_get_project_info()
+	if info.has("_error"):
+		return info
+	info["ok"] = true
+	info["opened_path"] = path
+	return info
+
+
+func _cmd_import_image_to_cel(params: Dictionary) -> Dictionary:
+	var path := str(params.get("path", "")).strip_edges()
+	if path.is_empty():
+		return _err("Missing parameter 'path'")
+	if not FileAccess.file_exists(path):
+		return _err("Image file not found: %s" % path)
+
+	var loaded := Image.load_from_file(path)
+	if loaded == null or loaded.is_empty():
+		return _err("Failed to load image from: %s" % path)
+	if loaded.get_format() != Image.FORMAT_RGBA8:
+		loaded.convert(Image.FORMAT_RGBA8)
+
+	var resize_canvas := bool(params.get("resize_canvas", false))
+	var project := Global.current_project
+	if project == null:
+		return _err("No active project")
+	if resize_canvas and (loaded.get_width() != project.size.x or loaded.get_height() != project.size.y):
+		DrawingAlgos.resize_canvas(loaded.get_width(), loaded.get_height(), 0, 0)
+
+	var ctx := _resolve_cel(params)
+	if ctx.has("_error"):
+		return ctx
+	var x_offset := int(params.get("x_offset", 0))
+	var y_offset := int(params.get("y_offset", 0))
+	var clear_first := bool(params.get("clear_first", false))
+
+	return _edit_cel_with_undo(ctx, "Agent Import Image", func(img: Image, size: Vector2i) -> Dictionary:
+		if clear_first:
+			img.fill(Color.TRANSPARENT)
+		var imported := 0
+		for sy in loaded.get_height():
+			var dy := y_offset + sy
+			if dy < 0 or dy >= size.y:
+				continue
+			for sx in loaded.get_width():
+				var dx := x_offset + sx
+				if dx < 0 or dx >= size.x:
+					continue
+				var c := loaded.get_pixel(sx, sy)
+				if c.a > 0.0:
+					img.set_pixel(dx, dy, c)
+					imported += 1
+		return {
+			"source_width": loaded.get_width(),
+			"source_height": loaded.get_height(),
+			"imported_pixels": imported,
+			"path": path,
+		}
+	)
+
+
+func _cmd_get_cel_pixels(params: Dictionary) -> Dictionary:
+	var ctx := _resolve_cel(params)
+	if ctx.has("_error"):
+		return ctx
+	var project: Project = ctx["project"]
+	var cel: PixelCel = ctx["cel"]
+	var canvas_img := project.crop_image_to_project_size(cel.image, cel.offset)
+
+	var rx := clampi(int(params.get("x", 0)), 0, project.size.x - 1)
+	var ry := clampi(int(params.get("y", 0)), 0, project.size.y - 1)
+	var rw := clampi(int(params.get("width", project.size.x - rx)), 1, project.size.x - rx)
+	var rh := clampi(int(params.get("height", project.size.y - ry)), 1, project.size.y - ry)
+	var include_transparent := bool(params.get("include_transparent", false))
+	var max_pixels := clampi(int(params.get("max_pixels", 4096)), 1, 16384)
+
+	var pixels := []
+	var palette_counts := {}
+	var min_x := project.size.x
+	var min_y := project.size.y
+	var max_x := -1
+	var max_y := -1
+	var truncated := false
+
+	for py in range(ry, ry + rh):
+		for px in range(rx, rx + rw):
+			var c := canvas_img.get_pixel(px, py)
+			var is_opaque := c.a > 0.001
+			if is_opaque:
+				min_x = mini(min_x, px)
+				min_y = mini(min_y, py)
+				max_x = maxi(max_x, px)
+				max_y = maxi(max_y, py)
+				var hex := "#" + c.to_html(true).to_upper()
+				palette_counts[hex] = int(palette_counts.get(hex, 0)) + 1
+			if is_opaque or include_transparent:
+				if pixels.size() < max_pixels:
+					pixels.append([px, py, "#" + c.to_html(true).to_upper()])
+				else:
+					truncated = true
+
+	var bbox := {}
+	if max_x >= min_x and max_y >= min_y:
+		bbox = {
+			"x": min_x,
+			"y": min_y,
+			"width": max_x - min_x + 1,
+			"height": max_y - min_y + 1,
+		}
+
+	return {
+		"ok": true,
+		"frame": ctx["frame_idx"],
+		"layer": ctx["layer_idx"],
+		"region": {"x": rx, "y": ry, "width": rw, "height": rh},
+		"bounding_box": bbox,
+		"pixel_count": pixels.size(),
+		"truncated": truncated,
+		"palette_counts": palette_counts,
+		"pixels": pixels,
+	}
+
+
+func _cmd_get_project_palette(params: Dictionary) -> Dictionary:
+	var project := Global.current_project
+	if project == null:
+		return _err("No active project")
+	var frame_idx := int(params.get("frame", project.current_frame))
+	if frame_idx < 0 or frame_idx >= project.frames.size():
+		return _err("Frame index out of range: %d" % frame_idx)
+	var max_colors := clampi(int(params.get("max_colors", 64)), 1, 512)
+
+	var blended := _blend_frame(project, frame_idx)
+	var counts := {}
+	for y in project.size.y:
+		for x in project.size.x:
+			var c := blended.get_pixel(x, y)
+			if c.a <= 0.001:
+				continue
+			var hex := "#" + c.to_html(true).to_upper()
+			counts[hex] = int(counts.get(hex, 0)) + 1
+
+	var entries := []
+	for hex in counts.keys():
+		entries.append({"color": hex, "count": int(counts[hex])})
+	entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return int(a["count"]) > int(b["count"])
+	)
+	if entries.size() > max_colors:
+		entries = entries.slice(0, max_colors)
+
+	return {
+		"ok": true,
+		"frame": frame_idx,
+		"unique_color_count": counts.size(),
+		"colors": entries,
+	}
+
+
+func _cmd_update_layer(params: Dictionary) -> Dictionary:
+	var project := Global.current_project
+	if project == null:
+		return _err("No active project")
+	var layer_idx := int(params.get("layer", project.current_layer))
+	if layer_idx < 0 or layer_idx >= project.layers.size():
+		return _err("Layer index out of range: %d" % layer_idx)
+	var layer := project.layers[layer_idx]
+
+	if params.has("name") and params["name"] != null:
+		layer.name = str(params["name"])
+	if params.has("visible") and params["visible"] != null:
+		layer.visible = bool(params["visible"])
+	if params.has("opacity") and params["opacity"] != null:
+		layer.opacity = clampf(float(params["opacity"]), 0.0, 1.0)
+	if params.has("locked") and params["locked"] != null:
+		layer.locked = bool(params["locked"])
+	if params.has("clipping_mask") and params["clipping_mask"] != null:
+		layer.clipping_mask = bool(params["clipping_mask"])
+	if params.has("blend_mode") and params["blend_mode"] != null:
+		var parsed_mode := _parse_blend_mode(str(params["blend_mode"]))
+		if parsed_mode == -999:
+			return _err("Unknown blend_mode: %s" % str(params["blend_mode"]))
+		layer.blend_mode = parsed_mode
+
+	if is_instance_valid(Global.canvas):
+		Global.canvas.queue_redraw()
+	return {
+		"ok": true,
+		"layer": layer_idx,
+		"name": layer.name,
+		"visible": layer.visible,
+		"opacity": layer.opacity,
+		"locked": layer.locked,
+		"clipping_mask": layer.clipping_mask,
+		"blend_mode": _blend_mode_to_name(layer.blend_mode),
+	}
+
+
+func _cmd_delete_layer(params: Dictionary) -> Dictionary:
+	var project := Global.current_project
+	if project == null:
+		return _err("No active project")
+	if project.layers.size() <= 1:
+		return _err("Cannot delete the last remaining layer")
+	var layer_idx := int(params.get("layer", project.current_layer))
+	if layer_idx < 0 or layer_idx >= project.layers.size():
+		return _err("Layer index out of range: %d" % layer_idx)
+
+	var indices := PackedInt32Array([layer_idx])
+	var layers: Array[BaseLayer] = [project.layers[layer_idx]]
+	var cels := [[]]
+	for frame in project.frames:
+		cels[0].append(frame.cels[layer_idx])
+
+	var prev_layer := project.current_layer
+	project.undo_redo.create_action("Agent Delete Layer")
+	project.undo_redo.add_do_method(project.remove_layers.bind(indices))
+	project.undo_redo.add_undo_method(project.add_layers.bind(layers, indices, cels))
+	project.undo_redo.add_do_method(project.change_cel.bind(-1, maxi(layer_idx - 1, 0)))
+	project.undo_redo.add_undo_method(project.change_cel.bind(-1, prev_layer))
+	project.undo_redo.add_do_method(Global.undo_or_redo.bind(false))
+	project.undo_redo.add_undo_method(Global.undo_or_redo.bind(true))
+	project.undo_redo.commit_action()
+
+	return {
+		"ok": true,
+		"deleted_layer": layer_idx,
+		"layer_count": project.layers.size(),
+		"current_layer": project.current_layer,
+	}
+
+
+func _cmd_move_layer(params: Dictionary) -> Dictionary:
+	var project := Global.current_project
+	if project == null:
+		return _err("No active project")
+	var layer_idx := int(params.get("layer", project.current_layer))
+	if layer_idx < 0 or layer_idx >= project.layers.size():
+		return _err("Layer index out of range: %d" % layer_idx)
+	var direction := str(params.get("direction", "up")).to_lower()
+	var move_up := (direction == "up")
+	if move_up and layer_idx >= project.layers.size() - 1:
+		return _err("Layer %d is already at the top" % layer_idx)
+	if not move_up and layer_idx <= 0:
+		return _err("Layer %d is already at the bottom" % layer_idx)
+
+	project.change_cel(project.current_frame, layer_idx)
+	Global.animation_timeline.change_layer_order(move_up)
+	return {
+		"ok": true,
+		"direction": "up" if move_up else "down",
+		"new_layer_index": project.current_layer,
+		"layer_count": project.layers.size(),
+	}
+
+
+func _cpu_blend_pixel(base: Color, top: Color, blend_mode: int, opacity: float) -> Color:
+	var a := top.a * clampf(opacity, 0.0, 1.0)
+	if a <= 0.0001:
+		return base
+	var src := Color(top.r, top.g, top.b, a)
+	match blend_mode:
+		BaseLayer.BlendModes.ADD:
+			return Color(
+				clampf(base.r + src.r * a, 0.0, 1.0),
+				clampf(base.g + src.g * a, 0.0, 1.0),
+				clampf(base.b + src.b * a, 0.0, 1.0),
+				clampf(base.a + a * (1.0 - base.a), 0.0, 1.0)
+			)
+		BaseLayer.BlendModes.MULTIPLY:
+			if base.a <= 0.0001:
+				return src
+			var mr := lerpf(base.r, base.r * src.r, a)
+			var mg := lerpf(base.g, base.g * src.g, a)
+			var mb := lerpf(base.b, base.b * src.b, a)
+			return Color(mr, mg, mb, clampf(base.a + a * (1.0 - base.a), 0.0, 1.0))
+		_:
+			return base.blend(src)
+
+
+func _cmd_merge_layers(params: Dictionary) -> Dictionary:
+	var project := Global.current_project
+	if project == null:
+		return _err("No active project")
+	var layers_raw: Variant = params.get("layers", [])
+	var only_visible := bool(params.get("only_visible", false))
+	var merged_name := str(params.get("name", "Merged"))
+
+	var indices := PackedInt32Array()
+	if typeof(layers_raw) == TYPE_ARRAY and not (layers_raw as Array).is_empty():
+		for item in (layers_raw as Array):
+			var idx := int(item)
+			if idx < 0 or idx >= project.layers.size():
+				return _err("Layer index out of range: %d" % idx)
+			if not indices.has(idx):
+				indices.append(idx)
+		indices.sort()
+	else:
+		for i in project.layers.size():
+			if not only_visible or project.layers[i].visible:
+				indices.append(i)
+
+	if indices.size() <= 1:
+		return {
+			"ok": true,
+			"layer_count": project.layers.size(),
+			"current_layer": project.current_layer,
+			"name": project.layers[project.current_layer].name,
+		}
+
+	if DisplayServer.get_name() != "headless":
+		Global.animation_timeline.flatten_layers(indices, only_visible, merged_name)
+		return {
+			"ok": true,
+			"layer_count": project.layers.size(),
+			"current_layer": project.current_layer,
+			"name": project.layers[project.current_layer].name,
+		}
+
+	# Headless-safe CPU merge (avoids GPU ShaderImageEffect returning blank images in headless mode)
+	var new_layer := PixelLayer.new(project)
+	new_layer.name = merged_name
+	new_layer.index = indices[0]
+	var prev_layers: Array[BaseLayer] = []
+	var prev_cels := []
+	prev_cels.resize(indices.size())
+	for i in indices.size():
+		prev_layers.append(project.layers[indices[i]])
+		prev_cels[i] = []
+
+	var new_cels := []
+	for frame in project.frames:
+		var merged_img := ImageExtended.create_custom(
+			project.size.x, project.size.y, false, project.get_image_format(), project.is_indexed()
+		)
+		merged_img.fill(Color.TRANSPARENT)
+		for i in indices.size():
+			var layer_idx := indices[i]
+			var lyr := project.layers[layer_idx]
+			var cel := frame.cels[layer_idx]
+			prev_cels[i].append(cel)
+			if only_visible and not lyr.visible:
+				continue
+			if cel is PixelCel:
+				var pcel := cel as PixelCel
+				var cimg := project.crop_image_to_project_size(pcel.image, pcel.offset)
+				for y in project.size.y:
+					for x in project.size.x:
+						var tc := cimg.get_pixel(x, y)
+						if tc.a > 0.0001:
+							var bc := merged_img.get_pixel(x, y)
+							merged_img.set_pixel(x, y, _cpu_blend_pixel(bc, tc, lyr.blend_mode, lyr.opacity))
+		merged_img.convert_rgb_to_indexed()
+		var new_cel := new_layer.new_cel_from_image(merged_img)
+		new_cel.shrink_to_content()
+		new_cels.append(new_cel)
+
+	var prev_current_layer := project.current_layer
+	project.undo_redo.create_action("Agent Merge Layers")
+	project.undo_redo.add_do_method(project.remove_layers.bind(indices))
+	project.undo_redo.add_do_method(project.add_layers.bind([new_layer], [indices[0]], [new_cels]))
+	project.undo_redo.add_do_method(project.change_cel.bind(-1, indices[0]))
+	project.undo_redo.add_undo_method(project.remove_layers.bind(PackedInt32Array([indices[0]])))
+	project.undo_redo.add_undo_method(project.add_layers.bind(prev_layers, indices, prev_cels))
+	project.undo_redo.add_undo_method(project.change_cel.bind(-1, prev_current_layer))
+	project.undo_redo.add_do_method(Global.undo_or_redo.bind(false))
+	project.undo_redo.add_undo_method(Global.undo_or_redo.bind(true))
+	project.undo_redo.commit_action()
+
+	return {
+		"ok": true,
+		"layer_count": project.layers.size(),
+		"current_layer": project.current_layer,
+		"name": project.layers[project.current_layer].name,
+	}
+
+
+func _cmd_delete_frame(params: Dictionary) -> Dictionary:
+	var project := Global.current_project
+	if project == null:
+		return _err("No active project")
+	if project.frames.size() <= 1:
+		return _err("Cannot delete the last remaining frame")
+	var frame_idx := int(params.get("frame", project.current_frame))
+	if frame_idx < 0 or frame_idx >= project.frames.size():
+		return _err("Frame index out of range: %d" % frame_idx)
+
+	Global.animation_timeline.delete_frames(PackedInt32Array([frame_idx]))
+	return {
+		"ok": true,
+		"deleted_frame": frame_idx,
+		"frame_count": project.frames.size(),
+		"current_frame": project.current_frame,
+	}
+
+
+func _cmd_set_frame_duration(params: Dictionary) -> Dictionary:
+	var project := Global.current_project
+	if project == null:
+		return _err("No active project")
+	var frame_idx := int(params.get("frame", project.current_frame))
+	if frame_idx < 0 or frame_idx >= project.frames.size():
+		return _err("Frame index out of range: %d" % frame_idx)
+	var duration := clampf(float(params.get("duration", 1.0)), 0.05, 100.0)
+	project.frames[frame_idx].duration = duration
+	return {
+		"ok": true,
+		"frame": frame_idx,
+		"duration": project.frames[frame_idx].duration,
+	}
+
+
+func _cmd_copy_cel(params: Dictionary) -> Dictionary:
+	var project := Global.current_project
+	if project == null:
+		return _err("No active project")
+	var src_ctx := _resolve_cel({
+		"frame": int(params.get("src_frame", project.current_frame)),
+		"layer": int(params.get("src_layer", project.current_layer)),
+	})
+	if src_ctx.has("_error"):
+		return src_ctx
+	var dst_ctx := _resolve_cel({
+		"frame": int(params.get("dst_frame", project.current_frame)),
+		"layer": int(params.get("dst_layer", project.current_layer)),
+	})
+	if dst_ctx.has("_error"):
+		return dst_ctx
+	var blend := bool(params.get("blend", false))
+	var src_cel: PixelCel = src_ctx["cel"]
+	var src_img := project.crop_image_to_project_size(src_cel.image, src_cel.offset)
+
+	return _edit_cel_with_undo(dst_ctx, "Agent Copy Cel", func(img: Image, size: Vector2i) -> Dictionary:
+		if not blend:
+			img.copy_from(src_img)
+		else:
+			for y in size.y:
+				for x in size.x:
+					var sc := src_img.get_pixel(x, y)
+					if sc.a > 0.0:
+						img.set_pixel(x, y, img.get_pixel(x, y).blend(sc))
+		return {
+			"src_frame": src_ctx["frame_idx"],
+			"src_layer": src_ctx["layer_idx"],
+			"dst_frame": dst_ctx["frame_idx"],
+			"dst_layer": dst_ctx["layer_idx"],
+			"blend": blend,
+		}
+	)
+
+
+func _apply_flip_to_image(img: Image, p: Dictionary) -> Dictionary:
+	var horizontal := bool(p.get("horizontal", true))
+	var vertical := bool(p.get("vertical", false))
+	if horizontal:
+		img.flip_x()
+	if vertical:
+		img.flip_y()
+	return {"horizontal": horizontal, "vertical": vertical}
+
+
+func _cmd_flip_cel(params: Dictionary) -> Dictionary:
+	var ctx := _resolve_cel(params)
+	if ctx.has("_error"):
+		return ctx
+	return _edit_cel_with_undo(ctx, "Agent Flip Cel", func(img: Image, _size: Vector2i) -> Dictionary:
+		return _apply_flip_to_image(img, params)
+	)
+
+
+func _apply_rotate_to_image(img: Image, size: Vector2i, p: Dictionary) -> Dictionary:
+	var angle := posmod(int(p.get("angle", 90)), 360)
+	if angle != 0 and angle != 90 and angle != 180 and angle != 270:
+		return _err("Parameter 'angle' must be one of 0, 90, 180, 270 (got %d)" % angle)
+	if angle == 0:
+		return {"angle": 0}
+	var src := img.duplicate() as Image
+	img.fill(Color.TRANSPARENT)
+	var cx := (float(size.x) - 1.0) * 0.5
+	var cy := (float(size.y) - 1.0) * 0.5
+	for y in size.y:
+		for x in size.x:
+			var c := src.get_pixel(x, y)
+			if c.a <= 0.0:
+				continue
+			var dx := float(x) - cx
+			var dy := float(y) - cy
+			var nx := 0
+			var ny := 0
+			match angle:
+				90:
+					nx = int(round(cx - dy))
+					ny = int(round(cy + dx))
+				180:
+					nx = int(round(cx - dx))
+					ny = int(round(cy - dy))
+				270:
+					nx = int(round(cx + dy))
+					ny = int(round(cy - dx))
+			if nx >= 0 and nx < size.x and ny >= 0 and ny < size.y:
+				img.set_pixel(nx, ny, c)
+	return {"angle": angle}
+
+
+func _cmd_rotate_cel(params: Dictionary) -> Dictionary:
+	var ctx := _resolve_cel(params)
+	if ctx.has("_error"):
+		return ctx
+	return _edit_cel_with_undo(ctx, "Agent Rotate Cel", func(img: Image, size: Vector2i) -> Dictionary:
+		return _apply_rotate_to_image(img, size, params)
+	)
+
+
+func _apply_replace_color_to_image(img: Image, size: Vector2i, p: Dictionary) -> Dictionary:
+	var from_col := _parse_color(p.get("from_color", "#000000FF"), Color.BLACK)
+	var to_col := _parse_color(p.get("to_color", "#FFFFFFFF"), Color.WHITE)
+	var tolerance := clampf(float(p.get("tolerance", 0.01)), 0.0, 1.0)
+	var replaced := 0
+	for y in size.y:
+		for x in size.x:
+			if _colors_match(img.get_pixel(x, y), from_col, tolerance):
+				img.set_pixel(x, y, to_col)
+				replaced += 1
+	return {"replaced_pixels": replaced}
+
+
+func _cmd_replace_color(params: Dictionary) -> Dictionary:
+	var project := Global.current_project
+	if project == null:
+		return _err("No active project")
+	var all_frames := bool(params.get("all_frames", false))
+	if not all_frames:
+		var ctx := _resolve_cel(params)
+		if ctx.has("_error"):
+			return ctx
+		return _edit_cel_with_undo(ctx, "Agent Replace Color", func(img: Image, size: Vector2i) -> Dictionary:
+			return _apply_replace_color_to_image(img, size, params)
+		)
+
+	var layer_idx := int(params.get("layer", project.current_layer))
+	var total_replaced := 0
+	var frames_touched := 0
+	for f_idx in project.frames.size():
+		var ctx := _resolve_cel({"frame": f_idx, "layer": layer_idx})
+		if ctx.has("_error"):
+			return ctx
+		var r := _edit_cel_with_undo(ctx, "Agent Replace Color (All Frames)", func(img: Image, size: Vector2i) -> Dictionary:
+			return _apply_replace_color_to_image(img, size, params)
+		)
+		if r.has("_error"):
+			return r
+		total_replaced += int(r.get("replaced_pixels", 0))
+		frames_touched += 1
+	return {
+		"ok": true,
+		"layer": layer_idx,
+		"all_frames": true,
+		"frames_touched": frames_touched,
+		"replaced_pixels": total_replaced,
+	}
+
+
+func _apply_hsv_to_image(img: Image, size: Vector2i, p: Dictionary) -> Dictionary:
+	var hue_shift := float(p.get("hue_shift", 0.0))  # in degrees (-360..360)
+	var sat_delta := float(p.get("saturation_delta", 0.0))  # -1.0..1.0
+	var val_delta := float(p.get("value_delta", 0.0))  # -1.0..1.0
+	var hue_norm := hue_shift / 360.0
+	var adjusted := 0
+	for y in size.y:
+		for x in size.x:
+			var c := img.get_pixel(x, y)
+			if c.a <= 0.001:
+				continue
+			var h := fposmod(c.h + hue_norm, 1.0)
+			var s := clampf(c.s + sat_delta, 0.0, 1.0)
+			var v := clampf(c.v + val_delta, 0.0, 1.0)
+			img.set_pixel(x, y, Color.from_hsv(h, s, v, c.a))
+			adjusted += 1
+	return {
+		"adjusted_pixels": adjusted,
+		"hue_shift": hue_shift,
+		"saturation_delta": sat_delta,
+		"value_delta": val_delta,
+	}
+
+
+func _cmd_adjust_cel_hsv(params: Dictionary) -> Dictionary:
+	var ctx := _resolve_cel(params)
+	if ctx.has("_error"):
+		return ctx
+	return _edit_cel_with_undo(ctx, "Agent Adjust Cel HSV", func(img: Image, size: Vector2i) -> Dictionary:
+		return _apply_hsv_to_image(img, size, params)
+	)
+
+
+func _apply_dither_rect_to_image(img: Image, size: Vector2i, p: Dictionary) -> Dictionary:
+	var rx := int(p.get("x", 0))
+	var ry := int(p.get("y", 0))
+	var rw := int(p.get("width", size.x))
+	var rh := int(p.get("height", size.y))
+	var col_a := _parse_color(p.get("color_a", "#4A5568FF"), Color.GRAY)
+	var col_b := _parse_color(p.get("color_b", "#2D3748FF"), Color.DIM_GRAY)
+	var pattern := str(p.get("pattern", "checker")).to_lower()
+	var threshold := clampf(float(p.get("ratio", 0.5)), 0.0, 1.0)
+
+	const BAYER_4 := [
+		[0, 8, 2, 10],
+		[12, 4, 14, 6],
+		[3, 11, 1, 9],
+		[15, 7, 13, 5],
+	]
+	const BAYER_2 := [
+		[0, 2],
+		[3, 1],
+	]
+
+	var drawn := 0
+	for y in range(ry, ry + rh):
+		if y < 0 or y >= size.y:
+			continue
+		for x in range(rx, rx + rw):
+			if x < 0 or x >= size.x:
+				continue
+			var use_b := false
+			match pattern:
+				"bayer2":
+					var b2: float = float(BAYER_2[posmod(y, 2)][posmod(x, 2)]) / 4.0
+					use_b = b2 < threshold
+				"bayer4":
+					var b4: float = float(BAYER_4[posmod(y, 4)][posmod(x, 4)]) / 16.0
+					use_b = b4 < threshold
+				"horizontal":
+					use_b = (posmod(y, 2) == 1)
+				"vertical":
+					use_b = (posmod(x, 2) == 1)
+				_:  # checker
+					use_b = (posmod(x + y, 2) == 1)
+			img.set_pixel(x, y, col_b if use_b else col_a)
+			drawn += 1
+	return {"drawn_count": drawn, "pattern": pattern}
+
+
+func _cmd_dither_rect(params: Dictionary) -> Dictionary:
+	var ctx := _resolve_cel(params)
+	if ctx.has("_error"):
+		return ctx
+	return _edit_cel_with_undo(ctx, "Agent Dither Rect", func(img: Image, size: Vector2i) -> Dictionary:
+		return _apply_dither_rect_to_image(img, size, params)
+	)
+
+
+func _sanitize_resource_name(raw: String) -> String:
+	var s := raw.strip_edges().to_lower()
+	var out := ""
+	for i in s.length():
+		var ch := s[i]
+		if (ch >= "a" and ch <= "z") or (ch >= "0" and ch <= "9") or ch == "_" or ch == "-":
+			out += ch
+		elif ch == " ":
+			out += "_"
+	return out if not out.is_empty() else "sprite"
+
+
+func _cmd_export_godot_spriteframes(params: Dictionary) -> Dictionary:
+	var project := Global.current_project
+	if project == null:
+		return _err("No active project")
+	var output_dir := str(params.get("output_dir", "")).strip_edges()
+	if output_dir.is_empty():
+		return _err("Missing parameter 'output_dir'")
+	DirAccess.make_dir_recursive_absolute(output_dir)
+
+	var res_name := _sanitize_resource_name(str(params.get("resource_name", project.name)))
+	var res_path_prefix := str(params.get("res_path_prefix", "res://assets/sprites")).trim_suffix("/")
+	var orientation := str(params.get("orientation", "rows")).to_lower()
+	var columns := int(params.get("columns", 0))
+	var scale := clampi(int(params.get("scale", 1)), 1, 32)
+	var default_loop := bool(params.get("loop", true))
+
+	var png_filename := "%s_spritesheet.png" % res_name
+	var png_path := output_dir.path_join(png_filename)
+	var json_path := output_dir.path_join("%s_spritesheet.json" % res_name)
+	var tres_path := output_dir.path_join("%s.tres" % res_name)
+
+	var sheet_res := _cmd_export_spritesheet({
+		"output_path": png_path,
+		"orientation": orientation,
+		"columns": columns,
+		"scale": scale,
+		"return_base64": false,
+	})
+	if sheet_res.has("_error"):
+		return sheet_res
+
+	var cols := int(sheet_res["columns"])
+	var fw := int(sheet_res["frame_width"])
+	var fh := int(sheet_res["frame_height"])
+	var frame_count := project.frames.size()
+
+	# Build animation definitions from Pixelorama animation_tags (or fallback to "default")
+	var anim_defs := []
+	if project.animation_tags.is_empty():
+		anim_defs.append({
+			"name": "default",
+			"from_idx": 0,
+			"to_idx": frame_count - 1,
+			"loop": default_loop,
+			"speed": project.fps,
+		})
+	else:
+		for tag in project.animation_tags:
+			var from_idx := clampi(tag.from - 1, 0, frame_count - 1)
+			var to_idx := clampi(tag.to - 1, from_idx, frame_count - 1)
+			anim_defs.append({
+				"name": tag.name,
+				"from_idx": from_idx,
+				"to_idx": to_idx,
+				"loop": default_loop,
+				"speed": project.fps,
+			})
+
+	# Generate Godot 4 SpriteFrames .tres
+	var load_steps := frame_count + 2
+	var lines: PackedStringArray = []
+	lines.append('[gd_resource type="SpriteFrames" load_steps=%d format=3]' % load_steps)
+	lines.append("")
+	lines.append('[ext_resource type="Texture2D" path="%s/%s" id="1_sheet"]' % [res_path_prefix, png_filename])
+	lines.append("")
+
+	var frames_meta := []
+	for i in frame_count:
+		var col_i := i % cols
+		var row_i := int(i / cols)
+		var rx := col_i * fw
+		var ry := row_i * fh
+		var dur := float(project.frames[i].duration)
+		frames_meta.append({
+			"index": i,
+			"x": rx,
+			"y": ry,
+			"width": fw,
+			"height": fh,
+			"duration": dur,
+		})
+		lines.append('[sub_resource type="AtlasTexture" id="AtlasTexture_f%d"]' % i)
+		lines.append('atlas = ExtResource("1_sheet")')
+		lines.append('region = Rect2(%d, %d, %d, %d)' % [rx, ry, fw, fh])
+		lines.append("")
+
+	lines.append("[resource]")
+	var anim_entries: PackedStringArray = []
+	for anim in anim_defs:
+		var frame_blocks: PackedStringArray = []
+		for f_idx in range(int(anim["from_idx"]), int(anim["to_idx"]) + 1):
+			var dur := float(project.frames[f_idx].duration)
+			frame_blocks.append('{\n"duration": %.3f,\n"texture": SubResource("AtlasTexture_f%d")\n}' % [dur, f_idx])
+		var anim_block := (
+			'{\n"frames": [%s],\n"loop": %s,\n"name": &"%s",\n"speed": %.2f\n}'
+			% [", ".join(frame_blocks), "true" if bool(anim["loop"]) else "false", str(anim["name"]), float(anim["speed"])]
+		)
+		anim_entries.append(anim_block)
+	lines.append("animations = [%s]" % ", ".join(anim_entries))
+
+	var tres_file := FileAccess.open(tres_path, FileAccess.WRITE)
+	if tres_file == null:
+		return _err("Failed to write SpriteFrames .tres to %s" % tres_path)
+	tres_file.store_string("\n".join(lines) + "\n")
+	tres_file.close()
+
+	# Write JSON atlas metadata
+	var meta := {
+		"resource_name": res_name,
+		"spritesheet": png_filename,
+		"godot_tres": "%s.tres" % res_name,
+		"godot_texture_path": "%s/%s" % [res_path_prefix, png_filename],
+		"fps": project.fps,
+		"frame_count": frame_count,
+		"columns": cols,
+		"rows": int(sheet_res["rows"]),
+		"frame_width": fw,
+		"frame_height": fh,
+		"sheet_width": int(sheet_res["sheet_width"]),
+		"sheet_height": int(sheet_res["sheet_height"]),
+		"frames": frames_meta,
+		"animations": anim_defs,
+	}
+	var json_file := FileAccess.open(json_path, FileAccess.WRITE)
+	if json_file == null:
+		return _err("Failed to write JSON metadata to %s" % json_path)
+	json_file.store_string(JSON.stringify(meta, "  ") + "\n")
+	json_file.close()
+
+	return {
+		"ok": true,
+		"resource_name": res_name,
+		"spritesheet_path": png_path,
+		"tres_path": tres_path,
+		"json_path": json_path,
+		"animation_count": anim_defs.size(),
+		"frame_count": frame_count,
+	}
+
+
+func _cmd_export_tileset_metadata(params: Dictionary) -> Dictionary:
+	var project := Global.current_project
+	if project == null:
+		return _err("No active project")
+	var output_dir := str(params.get("output_dir", "")).strip_edges()
+	if output_dir.is_empty():
+		return _err("Missing parameter 'output_dir'")
+	DirAccess.make_dir_recursive_absolute(output_dir)
+
+	var frame_idx := int(params.get("frame", project.current_frame))
+	if frame_idx < 0 or frame_idx >= project.frames.size():
+		return _err("Frame index out of range: %d" % frame_idx)
+
+	var tile_w := clampi(int(params.get("tile_width", 16)), 1, project.size.x)
+	var tile_h := clampi(int(params.get("tile_height", 16)), 1, project.size.y)
+	var scale := clampi(int(params.get("scale", 1)), 1, 32)
+	var res_name := _sanitize_resource_name(str(params.get("resource_name", project.name + "_tileset")))
+
+	var png_path := output_dir.path_join("%s.png" % res_name)
+	var json_path := output_dir.path_join("%s.json" % res_name)
+
+	var img := _blend_frame(project, frame_idx)
+	var cols := int(project.size.x / tile_w)
+	var rows := int(project.size.y / tile_h)
+	var occupied_tiles := []
+
+	for ty in rows:
+		for tx in cols:
+			var has_pixel := false
+			for py in range(ty * tile_h, (ty + 1) * tile_h):
+				for px in range(tx * tile_w, (tx + 1) * tile_w):
+					if img.get_pixel(px, py).a > 0.001:
+						has_pixel = true
+						break
+				if has_pixel:
+					break
+			if has_pixel:
+				occupied_tiles.append({
+					"atlas_coords": [tx, ty],
+					"x": tx * tile_w * scale,
+					"y": ty * tile_h * scale,
+					"width": tile_w * scale,
+					"height": tile_h * scale,
+				})
+
+	if scale > 1:
+		img.resize(project.size.x * scale, project.size.y * scale, Image.INTERPOLATE_NEAREST)
+	var save_err := img.save_png(png_path)
+	if save_err != OK:
+		return _err("Failed to save tileset PNG to %s (err=%d)" % [png_path, save_err])
+
+	var meta := {
+		"resource_name": res_name,
+		"texture_file": "%s.png" % res_name,
+		"tile_size": [tile_w * scale, tile_h * scale],
+		"grid_columns": cols,
+		"grid_rows": rows,
+		"occupied_tile_count": occupied_tiles.size(),
+		"occupied_tiles": occupied_tiles,
+	}
+	var json_file := FileAccess.open(json_path, FileAccess.WRITE)
+	if json_file == null:
+		return _err("Failed to write tileset JSON to %s" % json_path)
+	json_file.store_string(JSON.stringify(meta, "  ") + "\n")
+	json_file.close()
+
+	return {
+		"ok": true,
+		"resource_name": res_name,
+		"png_path": png_path,
+		"json_path": json_path,
+		"tile_size": [tile_w * scale, tile_h * scale],
+		"occupied_tile_count": occupied_tiles.size(),
+	}

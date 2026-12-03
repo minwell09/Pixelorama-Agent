@@ -122,45 +122,52 @@ Add the following entry to your MCP client configuration (replace `/ABSOLUTE/PAT
 Start Pixelorama first (GUI or headless), then prompt your AI assistant, for example:
 > *"Use Pixelorama to create a 32x32 knight character with a 4-frame breathing idle animation. Inspect your work with `render_canvas_preview` after blocking out the silhouette, fix any flaws, apply shading and outline, and export a sprite sheet."*
 
-## Available MCP Tools (27 Tools + 1 Prompt)
+## Available MCP Tools (45 Tools + 2 Prompts)
 
-### Phase 1 — Bridge & Project Lifecycle
+### Phase 1 — Bridge, Project I/O & Inspection
 | Tool | Description |
 |---|---|
 | `ping` | Verify connection to `AgentBridge` and return Pixelorama/Godot version info |
-| `get_project_info` | Inspect canvas dimensions, FPS, layers, frames, and animation tags |
+| `get_project_info` | Inspect canvas dimensions, FPS, layers (incl. opacity, blend mode, lock, clipping mask), frames, and animation tags |
 | `create_project` | Create and switch to a new Pixelorama project (`name`, `width`, `height`, `fill_color`, `fps`) |
+| `open_pxo` | Open an existing native `.pxo` project file and switch to it |
+| `import_image_to_cel` | Load an external PNG/JPG/WebP image onto a cel (optionally resizing canvas) |
+| `get_cel_pixels` | Read exact pixel coordinates/hex colors, bounding box, and color counts of a cel or region |
+| `get_project_palette` | Extract unique palette colors and pixel frequencies from a blended frame |
 | `undo` / `redo` | Step backward/forward in Pixelorama's native `UndoRedo` stack |
 
-### Phase 2 — Drawing & Animation Primitives (UndoRedo-safe)
+### Phase 2 — Drawing, Transforms, Color & Animation (UndoRedo-safe)
 | Tool | Description |
 |---|---|
 | `draw_pixels` | Batch-draw pixels (`[{"x": 10, "y": 5, "color": "#FF0000FF"}]` or `[[10, 5, "#FF0000FF"]]`) |
 | `draw_ascii_art` | Draw a sprite from an ASCII character matrix (`palette` + `rows`) — token-efficient & alignment-safe |
-| `execute_batch` | Run multiple drawing/editing operations in one round-trip, coalesced into a single `UndoRedo` step |
-| `draw_rect` | Draw filled or outlined rectangle |
-| `draw_line` | Draw pixel-perfect Bresenham line |
-| `draw_ellipse` | Draw filled or outlined ellipse |
+| `execute_batch` | Run multiple drawing/transform operations in one round-trip, coalesced into a single `UndoRedo` step |
+| `draw_rect` / `draw_line` / `draw_ellipse` | Geometric pixel-art primitives |
+| `dither_rect` | Pixel-art dithering (`checker`, `bayer2`, `bayer4`, `horizontal`, `vertical`) |
 | `flood_fill` | 4-connected BFS flood fill with color tolerance |
-| `clear_cel` | Clear a cel to transparent |
-| `shift_cel` | Shift pixels by `(dx, dy)` with optional wraparound |
-| `auto_outline` | Add crisp pixel-art outline (`color`, `thickness`, `diagonal`, `inside`) |
-| `auto_shading` | Directional pixel-art shading (`light_dir`, `highlight_strength`, `shadow_strength`, `hue_shift`) |
-| `add_layer` / `set_layer_visibility` | Add pixel layers and toggle visibility |
+| `clear_cel` / `copy_cel` | Clear a cel or copy/alpha-blend pixels between any two `(frame, layer)` cels |
+| `shift_cel` / `flip_cel` / `rotate_cel` | Shift `(dx, dy)`, mirror horizontally/vertically, or lossless 90°/180°/270° rotate |
+| `replace_color` / `adjust_cel_hsv` | Palette swap (single cel or all frames) and HSV color grading |
+| `auto_outline` / `auto_shading` | Crisp pixel-art outline and directional hue-shifted shading |
+| `add_layer` / `update_layer` / `set_layer_visibility` | Add layers and control name, visibility, opacity, blend mode (`multiply`, `add`, `screen`, etc.), lock, clipping mask |
+| `move_layer` / `merge_layers` / `delete_layer` | Reorder, flatten/merge, and delete layers |
 | `select_cel` | Switch active `(frame, layer)` |
-| `add_frame` / `duplicate_frame` | Add empty frames or clone existing frames for animation |
-| `set_fps` / `add_animation_tag` | Configure playback FPS and animation tags |
+| `add_frame` / `duplicate_frame` / `delete_frame` | Full timeline frame lifecycle |
+| `set_fps` / `set_frame_duration` / `add_animation_tag` | Configure FPS, per-frame hold/smear duration multipliers, and named animation tags |
 
-### Phase 3 — Vision Feedback & Export
+### Phase 3 — Vision Feedback & Godot 4 Export Pipeline
 | Tool | Description |
 |---|---|
-| `render_canvas_preview` | Return an upscaled PNG (default `scale=4` for fast VLM loops; use `scale=8` for final polish) with checkerboard, pixel grid, and `(x, y)` coordinate labels |
+| `render_canvas_preview` | Return an upscaled PNG (default `scale=4` for fast VLM loops; `scale=8` for final polish) with checkerboard, pixel grid, and `(x, y)` coordinate labels |
 | `export_frame_png` | Export a single blended frame as PNG |
 | `export_spritesheet` | Export all frames as a horizontal, vertical, or grid sprite sheet PNG |
+| `export_godot_spriteframes` | Export spritesheet PNG + JSON atlas metadata + ready-to-use Godot 4 `SpriteFrames` `.tres` resource |
+| `export_tileset_metadata` | Export a tileset PNG + JSON occupied-tile atlas coordinates for Godot 4 `TileMapLayer` |
 | `save_pxo` | Save the active project as a native `.pxo` file |
 
-### Phase 4 — Workflow Prompt
-- `pixel_art_workflow(request)` — Built-in MCP prompt guiding the LLM through the iterative **Plan → Block Out → Vision Inspect → Refine → Shade & Outline → Animate → Export** loop.
+### Phase 4 — Workflow Prompts
+- `pixel_art_workflow(request)` — Senior Pixel Artist iterative **Plan → Block Out → Vision Inspect → Refine → Shade/Dither/Outline → Animate → Export** loop.
+- `godot_asset_workflow(request)` — Production **Godot 4 2D Asset Pipeline** prompt (tile alignment, foot anchors, animation state tags, `.tres` `SpriteFrames` / TileSet deliverables).
 
 ## Environment Variables
 

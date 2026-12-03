@@ -12,7 +12,7 @@ from typing import Any
 from mcp.server.mcpserver import Image, MCPServer
 
 from bridge_client import PixeloramaBridgeClient
-from prompts import PIXEL_ART_SYSTEM_PROMPT
+from prompts import GODOT_ASSET_PIPELINE_PROMPT, PIXEL_ART_SYSTEM_PROMPT
 
 mcp = MCPServer("pixelorama-agent")
 bridge = PixeloramaBridgeClient()
@@ -54,6 +54,78 @@ async def create_project(
             "fps": fps,
         },
     )
+
+
+@mcp.tool()
+async def open_pxo(path: str) -> dict[str, Any]:
+    """Open an existing native Pixelorama .pxo project file and switch to it."""
+    return await bridge.call("open_pxo", {"path": path})
+
+
+@mcp.tool()
+async def import_image_to_cel(
+    path: str,
+    frame: int | None = None,
+    layer: int | None = None,
+    x_offset: int = 0,
+    y_offset: int = 0,
+    resize_canvas: bool = False,
+    clear_first: bool = False,
+) -> dict[str, Any]:
+    """Import an external PNG/JPG/WebP image onto a cel (UndoRedo-safe)."""
+    params: dict[str, Any] = {
+        "path": path,
+        "x_offset": x_offset,
+        "y_offset": y_offset,
+        "resize_canvas": resize_canvas,
+        "clear_first": clear_first,
+    }
+    if frame is not None:
+        params["frame"] = frame
+    if layer is not None:
+        params["layer"] = layer
+    return await bridge.call("import_image_to_cel", params)
+
+
+@mcp.tool()
+async def get_cel_pixels(
+    frame: int | None = None,
+    layer: int | None = None,
+    x: int = 0,
+    y: int = 0,
+    width: int | None = None,
+    height: int | None = None,
+    include_transparent: bool = False,
+    max_pixels: int = 4096,
+) -> dict[str, Any]:
+    """Inspect exact pixel colors, bounding box, and palette histogram of a cel or region."""
+    params: dict[str, Any] = {
+        "x": x,
+        "y": y,
+        "include_transparent": include_transparent,
+        "max_pixels": max_pixels,
+    }
+    if frame is not None:
+        params["frame"] = frame
+    if layer is not None:
+        params["layer"] = layer
+    if width is not None:
+        params["width"] = width
+    if height is not None:
+        params["height"] = height
+    return await bridge.call("get_cel_pixels", params)
+
+
+@mcp.tool()
+async def get_project_palette(
+    frame: int | None = None,
+    max_colors: int = 64,
+) -> dict[str, Any]:
+    """Extract the unique color palette (hex + frequency) used in a blended frame."""
+    params: dict[str, Any] = {"max_colors": max_colors}
+    if frame is not None:
+        params["frame"] = frame
+    return await bridge.call("get_project_palette", params)
 
 
 @mcp.tool()
@@ -139,9 +211,10 @@ async def execute_batch(
 ) -> dict[str, Any]:
     """Execute multiple drawing/editing operations in a single round-trip.
 
-    When all operations are drawing ops on the same cel (`draw_pixels`, `draw_ascii_art`,
-    `draw_rect`, `draw_line`, `draw_ellipse`, `flood_fill`, `clear_cel`, `shift_cel`,
-    `auto_outline`, `auto_shading`), they are coalesced into ONE single UndoRedo action.
+    When all operations are drawing/transform ops on the same cel (`draw_pixels`, `draw_ascii_art`,
+    `draw_rect`, `draw_line`, `draw_ellipse`, `flood_fill`, `clear_cel`, `shift_cel`, `flip_cel`,
+    `rotate_cel`, `replace_color`, `adjust_cel_hsv`, `dither_rect`, `auto_outline`, `auto_shading`),
+    they are coalesced into ONE single UndoRedo action.
 
     Example `operations`:
         [
@@ -284,6 +357,133 @@ async def shift_cel(
 
 
 @mcp.tool()
+async def flip_cel(
+    horizontal: bool = True,
+    vertical: bool = False,
+    frame: int | None = None,
+    layer: int | None = None,
+) -> dict[str, Any]:
+    """Flip/mirror a cel horizontally and/or vertically (UndoRedo-safe)."""
+    params: dict[str, Any] = {"horizontal": horizontal, "vertical": vertical}
+    if frame is not None:
+        params["frame"] = frame
+    if layer is not None:
+        params["layer"] = layer
+    return await bridge.call("flip_cel", params)
+
+
+@mcp.tool()
+async def rotate_cel(
+    angle: int = 90,
+    frame: int | None = None,
+    layer: int | None = None,
+) -> dict[str, Any]:
+    """Lossless pixel-art rotation of a cel by 90, 180, or 270 degrees (UndoRedo-safe)."""
+    params: dict[str, Any] = {"angle": angle}
+    if frame is not None:
+        params["frame"] = frame
+    if layer is not None:
+        params["layer"] = layer
+    return await bridge.call("rotate_cel", params)
+
+
+@mcp.tool()
+async def replace_color(
+    from_color: str,
+    to_color: str,
+    tolerance: float = 0.01,
+    frame: int | None = None,
+    layer: int | None = None,
+    all_frames: bool = False,
+) -> dict[str, Any]:
+    """Replace matching pixels with a new color (single cel or across all frames for palette swaps)."""
+    params: dict[str, Any] = {
+        "from_color": from_color,
+        "to_color": to_color,
+        "tolerance": tolerance,
+        "all_frames": all_frames,
+    }
+    if frame is not None:
+        params["frame"] = frame
+    if layer is not None:
+        params["layer"] = layer
+    return await bridge.call("replace_color", params)
+
+
+@mcp.tool()
+async def adjust_cel_hsv(
+    hue_shift: float = 0.0,
+    saturation_delta: float = 0.0,
+    value_delta: float = 0.0,
+    frame: int | None = None,
+    layer: int | None = None,
+) -> dict[str, Any]:
+    """Adjust hue (degrees -360..360), saturation (-1..1), and value (-1..1) on a cel."""
+    params: dict[str, Any] = {
+        "hue_shift": hue_shift,
+        "saturation_delta": saturation_delta,
+        "value_delta": value_delta,
+    }
+    if frame is not None:
+        params["frame"] = frame
+    if layer is not None:
+        params["layer"] = layer
+    return await bridge.call("adjust_cel_hsv", params)
+
+
+@mcp.tool()
+async def dither_rect(
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    color_a: str,
+    color_b: str,
+    pattern: str = "checker",
+    ratio: float = 0.5,
+    frame: int | None = None,
+    layer: int | None = None,
+) -> dict[str, Any]:
+    """Fill a rectangle with pixel-art dithering (`checker`, `bayer2`, `bayer4`, `horizontal`, `vertical`)."""
+    params: dict[str, Any] = {
+        "x": x,
+        "y": y,
+        "width": width,
+        "height": height,
+        "color_a": color_a,
+        "color_b": color_b,
+        "pattern": pattern,
+        "ratio": ratio,
+    }
+    if frame is not None:
+        params["frame"] = frame
+    if layer is not None:
+        params["layer"] = layer
+    return await bridge.call("dither_rect", params)
+
+
+@mcp.tool()
+async def copy_cel(
+    src_frame: int,
+    src_layer: int,
+    dst_frame: int,
+    dst_layer: int,
+    blend: bool = False,
+) -> dict[str, Any]:
+    """Copy (or alpha-blend) pixels from one (frame, layer) cel to another (UndoRedo-safe)."""
+    return await bridge.call(
+        "copy_cel",
+        {
+            "src_frame": src_frame,
+            "src_layer": src_layer,
+            "dst_frame": dst_frame,
+            "dst_layer": dst_layer,
+            "blend": blend,
+        },
+    )
+
+
+@mcp.tool()
 async def auto_outline(
     color: str = "#141013FF",
     thickness: int = 1,
@@ -339,6 +539,62 @@ async def add_layer(name: str, above_layer: int | None = None) -> dict[str, Any]
 
 
 @mcp.tool()
+async def update_layer(
+    layer: int,
+    name: str | None = None,
+    visible: bool | None = None,
+    opacity: float | None = None,
+    blend_mode: str | None = None,
+    locked: bool | None = None,
+    clipping_mask: bool | None = None,
+) -> dict[str, Any]:
+    """Update layer properties (name, visibility, opacity 0..1, blend_mode, locked, clipping_mask).
+
+    Common blend modes: `normal`, `multiply`, `add`, `screen`, `overlay`, `soft_light`,
+    `hard_light`, `darken`, `lighten`, `erase`, `difference`, `subtract`.
+    """
+    params: dict[str, Any] = {"layer": layer}
+    if name is not None:
+        params["name"] = name
+    if visible is not None:
+        params["visible"] = visible
+    if opacity is not None:
+        params["opacity"] = opacity
+    if blend_mode is not None:
+        params["blend_mode"] = blend_mode
+    if locked is not None:
+        params["locked"] = locked
+    if clipping_mask is not None:
+        params["clipping_mask"] = clipping_mask
+    return await bridge.call("update_layer", params)
+
+
+@mcp.tool()
+async def delete_layer(layer: int) -> dict[str, Any]:
+    """Delete a layer by index (UndoRedo-safe; cannot delete the last layer)."""
+    return await bridge.call("delete_layer", {"layer": layer})
+
+
+@mcp.tool()
+async def move_layer(layer: int, direction: str = "up") -> dict[str, Any]:
+    """Move a layer `up` or `down` in the layer stack."""
+    return await bridge.call("move_layer", {"layer": layer, "direction": direction})
+
+
+@mcp.tool()
+async def merge_layers(
+    layers: list[int] | None = None,
+    name: str = "Merged",
+    only_visible: bool = False,
+) -> dict[str, Any]:
+    """Merge/flatten specified layer indices (or all visible layers) into one layer."""
+    params: dict[str, Any] = {"name": name, "only_visible": only_visible}
+    if layers is not None:
+        params["layers"] = layers
+    return await bridge.call("merge_layers", params)
+
+
+@mcp.tool()
 async def set_layer_visibility(layer: int, visible: bool) -> dict[str, Any]:
     """Show or hide a layer by index."""
     return await bridge.call("set_layer_visibility", {"layer": layer, "visible": visible})
@@ -357,6 +613,18 @@ async def add_frame(after_frame: int | None = None, duration: float = 1.0) -> di
     if after_frame is not None:
         params["after_frame"] = after_frame
     return await bridge.call("add_frame", params)
+
+
+@mcp.tool()
+async def delete_frame(frame: int) -> dict[str, Any]:
+    """Delete an animation frame by index (cannot delete the last frame)."""
+    return await bridge.call("delete_frame", {"frame": frame})
+
+
+@mcp.tool()
+async def set_frame_duration(frame: int, duration: float) -> dict[str, Any]:
+    """Set a frame's duration multiplier (e.g., 1.5 for hold frames, 0.5 for smear frames)."""
+    return await bridge.call("set_frame_duration", {"frame": frame, "duration": duration})
 
 
 @mcp.tool()
@@ -465,6 +733,53 @@ async def export_spritesheet(
 
 
 @mcp.tool()
+async def export_godot_spriteframes(
+    output_dir: str,
+    resource_name: str | None = None,
+    res_path_prefix: str = "res://assets/sprites",
+    orientation: str = "rows",
+    columns: int = 0,
+    scale: int = 1,
+    loop: bool = True,
+) -> dict[str, Any]:
+    """Export spritesheet PNG, JSON atlas metadata, and a ready-to-use Godot 4 SpriteFrames `.tres` resource."""
+    params: dict[str, Any] = {
+        "output_dir": output_dir,
+        "res_path_prefix": res_path_prefix,
+        "orientation": orientation,
+        "columns": columns,
+        "scale": scale,
+        "loop": loop,
+    }
+    if resource_name is not None:
+        params["resource_name"] = resource_name
+    return await bridge.call("export_godot_spriteframes", params)
+
+
+@mcp.tool()
+async def export_tileset_metadata(
+    output_dir: str,
+    tile_width: int = 16,
+    tile_height: int = 16,
+    resource_name: str | None = None,
+    frame: int | None = None,
+    scale: int = 1,
+) -> dict[str, Any]:
+    """Export a frame as a tileset PNG + JSON occupied-tile atlas metadata for Godot 4 TileMapLayer."""
+    params: dict[str, Any] = {
+        "output_dir": output_dir,
+        "tile_width": tile_width,
+        "tile_height": tile_height,
+        "scale": scale,
+    }
+    if resource_name is not None:
+        params["resource_name"] = resource_name
+    if frame is not None:
+        params["frame"] = frame
+    return await bridge.call("export_tileset_metadata", params)
+
+
+@mcp.tool()
 async def save_pxo(output_path: str) -> dict[str, Any]:
     """Save the active project as a native Pixelorama .pxo file."""
     return await bridge.call("save_pxo", {"output_path": output_path})
@@ -479,6 +794,12 @@ async def save_pxo(output_path: str) -> dict[str, Any]:
 def pixel_art_workflow(request: str) -> str:
     """Generate a guided Vision Feedback Loop prompt for a pixel art request."""
     return f"{PIXEL_ART_SYSTEM_PROMPT}\n\nUser request:\n{request}"
+
+
+@mcp.prompt()
+def godot_asset_workflow(request: str) -> str:
+    """Generate a Senior Godot 4 2D Asset Pipeline prompt (SpriteFrames .tres / TileSet / .pxo)."""
+    return f"{GODOT_ASSET_PIPELINE_PROMPT}\n\n{PIXEL_ART_SYSTEM_PROMPT}\n\nAsset request:\n{request}"
 
 
 def main() -> None:
